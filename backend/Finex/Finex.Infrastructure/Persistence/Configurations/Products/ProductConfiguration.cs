@@ -42,6 +42,10 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
             table.HasCheckConstraint(
                 "CK_Products_DistinctBarcodes",
                 "[UnitBarcode] IS NULL OR [CartonBarcode] IS NULL OR [UnitBarcode] <> [CartonBarcode]");
+
+            table.HasCheckConstraint(
+                "CK_Products_ValidCartonsPerPallet",
+                "[CartonsPerPallet] IS NULL OR [CartonsPerPallet] >= 1");
         });
 
         builder.HasKey(p => p.Id);
@@ -81,6 +85,7 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
                 .ValueGeneratedOnAddOrUpdate();
             phys.Property(x => x.PackagingType).HasColumnName("PackagingType").HasConversion<string>().HasMaxLength(30).IsRequired();
             phys.Property(x => x.PackCapacity).HasColumnName("PackCapacity").IsRequired();
+            phys.Property(x => x.CartonsPerPallet).HasColumnName("CartonsPerPallet").IsRequired(false);
             phys.Property(x => x.StorageZone).HasColumnName("StorageZone").HasConversion<string>().HasMaxLength(30).IsRequired();
         });
 

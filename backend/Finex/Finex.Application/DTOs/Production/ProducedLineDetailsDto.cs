@@ -1,6 +1,6 @@
-﻿namespace Finex.Application.DTOs.Production
-{
-    public sealed record ProducedLineDetailsDto(
+﻿namespace Finex.Application.DTOs.Production;
+
+public sealed record ProducedLineDetailsDto(
     int Id,
     string Sku,
     string UnitName,
@@ -8,5 +8,4 @@
     int Quantity,
     DateOnly ProductionDate,
     DateOnly ExpiryDate,
-    IReadOnlyList<ProducedLineSsccBarcodeDto> SsccBarcodes);
-}
+    IReadOnlyList<ProducedContainerDetailsDto> Containers);

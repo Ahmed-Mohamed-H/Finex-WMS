@@ -32,6 +32,56 @@ public sealed class ProductionShiftService(
         activity?.SetTag("production.shift_code", dto.ShiftCode);
         activity?.SetTag("production.date", dto.ProductionDate.ToString("yyyy-MM-dd"));
 
+        var seenSscc = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in dto.ProducedLines)
+        {
+            foreach (var container in line.Containers)
+            {
+                if (!seenSscc.Add(container.SsccBarcode.Trim()))
+                {
+                    var error = Error.Validation(
+                        "ProductionShift.DuplicateSsccInReport",
+                        $"SSCC barcode '{container.SsccBarcode}' is duplicated within the shift report.");
+
+                    activity?.SetStatus(ActivityStatusCode.Error, error.Code);
+                    logger.LogWarning(
+                        "Shift report ingestion rejected ({ErrorCode}) for {Plant}/{Line}/{Shift} on {Date}: duplicate SSCC '{SsccBarcode}'.",
+                        error.Code,
+                        dto.PlantCode,
+                        dto.LineCode,
+                        dto.ShiftCode,
+                        dto.ProductionDate,
+                        container.SsccBarcode);
+
+                    return error;
+                }
+
+                foreach (var child in container.ChildContainers)
+                {
+                    if (!seenSscc.Add(child.SsccBarcode.Trim()))
+                    {
+                        var error = Error.Validation(
+                            "ProductionShift.DuplicateSsccInReport",
+                            $"SSCC barcode '{child.SsccBarcode}' is duplicated within the shift report.");
+
+                        activity?.SetStatus(ActivityStatusCode.Error, error.Code);
+                        logger.LogWarning(
+                            "Shift report ingestion rejected ({ErrorCode}) for {Plant}/{Line}/{Shift} on {Date}: duplicate SSCC '{SsccBarcode}'.",
+                            error.Code,
+                            dto.PlantCode,
+                            dto.LineCode,
+                            dto.ShiftCode,
+                            dto.ProductionDate,
+                            child.SsccBarcode);
+
+                        return error;
+                    }
+                }
+            }
+        }
+
+        activity?.SetTag("production.total_sscc_count", seenSscc.Count);
+
         try
         {
             var txResult = await dbContext.ExecuteInTransactionAsync<Result<int>>(async ct =>
@@ -62,7 +112,6 @@ public sealed class ProductionShiftService(
                 var latestRejected = existingReports.FirstOrDefault(r => r.Status == ShiftReportStatus.Rejected);
                 var nextRevision = latestRejected is null ? 1 : latestRejected.RevisionNumber + 1;
 
-                // استخدام Mapperly بدلاً من بناء الـ Entity يدوياً
                 var report = dto.ToEntity();
                 report.RevisionNumber = nextRevision;
 
@@ -98,14 +147,15 @@ public sealed class ProductionShiftService(
             await InvalidateReportsCacheAsync(cancellationToken);
 
             logger.LogInformation(
-                "Ingested shift report {ReportId} (Rev {Revision}) for {Plant}/{Line}/{Shift} on {Date} with {LineCount} produced lines.",
+                "Ingested shift report {ReportId} (Rev {Revision}) for {Plant}/{Line}/{Shift} on {Date} with {LineCount} produced lines and {SsccCount} SSCC containers.",
                 txResult.Value,
                 activity?.GetTagItem("production.revision_number"),
                 dto.PlantCode,
                 dto.LineCode,
                 dto.ShiftCode,
                 dto.ProductionDate,
-                dto.ProducedLines.Count);
+                dto.ProducedLines.Count,
+                seenSscc.Count);
 
             return txResult;
         }

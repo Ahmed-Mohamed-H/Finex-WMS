@@ -79,6 +79,9 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(true);
 
+                    b.Property<int?>("ParentSsccId")
+                        .HasColumnType("int");
+
                     b.Property<int>("ProducedLineId")
                         .HasColumnType("int");
 
@@ -88,16 +91,36 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(20)");
 
+                    b.Property<string>("UnitType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<int>("UnitsQuantity")
+                        .HasColumnType("int");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("ProducedLineId");
+                    b.HasIndex("ParentSsccId")
+                        .HasDatabaseName("IX_ProducedLineSsccBarcodes_ParentSsccId")
+                        .HasFilter("[ParentSsccId] IS NOT NULL");
 
                     b.HasIndex("SsccBarcode")
                         .IsUnique()
                         .HasDatabaseName("UX_ProducedLineSsccBarcodes_ActiveSscc")
                         .HasFilter("[IsActive] = 1");
 
-                    b.ToTable("ProducedLineSsccBarcodes", (string)null);
+                    b.HasIndex("ProducedLineId", "ParentSsccId")
+                        .HasDatabaseName("IX_ProducedLineSsccBarcodes_ProducedLineId_ParentSsccId");
+
+                    b.ToTable("ProducedLineSsccBarcodes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ProducedLineSsccBarcodes_NoSelfParent", "[ParentSsccId] IS NULL OR [ParentSsccId] <> [Id]");
+
+                            t.HasCheckConstraint("CK_ProducedLineSsccBarcodes_PalletIsRoot", "[UnitType] <> 'Pallet' OR [ParentSsccId] IS NULL");
+
+                            t.HasCheckConstraint("CK_ProducedLineSsccBarcodes_ValidUnitsQuantity", "[UnitsQuantity] >= 1");
+                        });
                 });
 
             modelBuilder.Entity("Finex.Domain.Entities.Product", b =>
@@ -190,6 +213,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.ToTable("Products", null, t =>
                         {
                             t.HasCheckConstraint("CK_Products_DistinctBarcodes", "[UnitBarcode] IS NULL OR [CartonBarcode] IS NULL OR [UnitBarcode] <> [CartonBarcode]");
+
+                            t.HasCheckConstraint("CK_Products_ValidCartonsPerPallet", "[CartonsPerPallet] IS NULL OR [CartonsPerPallet] >= 1");
 
                             t.HasCheckConstraint("CK_Products_ValidDimensions", "[LengthCm] > 0 AND [WidthCm] > 0 AND [HeightCm] > 0");
 
@@ -367,11 +392,18 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Finex.Domain.Entities.ProducedLineSsccBarcode", b =>
                 {
+                    b.HasOne("Finex.Domain.Entities.ProducedLineSsccBarcode", "ParentSscc")
+                        .WithMany("ChildContainers")
+                        .HasForeignKey("ParentSsccId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Finex.Domain.Entities.ProducedLine", "ProducedLine")
                         .WithMany("SsccBarcodes")
                         .HasForeignKey("ProducedLineId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("ParentSscc");
 
                     b.Navigation("ProducedLine");
                 });
@@ -388,6 +420,10 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         {
                             b1.Property<int>("ProductId")
                                 .HasColumnType("int");
+
+                            b1.Property<int?>("CartonsPerPallet")
+                                .HasColumnType("int")
+                                .HasColumnName("CartonsPerPallet");
 
                             b1.Property<decimal>("GrossWeightGrams")
                                 .HasPrecision(12, 2)
@@ -439,7 +475,7 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                             b1.HasKey("ProductId");
 
-                            b1.ToTable("Products", (string)null);
+                            b1.ToTable("Products");
 
                             b1.WithOwner()
                                 .HasForeignKey("ProductId");
@@ -474,6 +510,11 @@ namespace Finex.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("Finex.Domain.Entities.ProducedLine", b =>
                 {
                     b.Navigation("SsccBarcodes");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.ProducedLineSsccBarcode", b =>
+                {
+                    b.Navigation("ChildContainers");
                 });
 
             modelBuilder.Entity("Finex.Domain.Entities.ProductCategory", b =>
