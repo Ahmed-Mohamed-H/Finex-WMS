@@ -1,4 +1,4 @@
-﻿using Finex.Domain.Enums.Catalog;
+﻿using Finex.Domain.Enums.Products;
 using Finex.Domain.ValueObjects.Catalog;
 
 namespace Finex.Domain.Entities;

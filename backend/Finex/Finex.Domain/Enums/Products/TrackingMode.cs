@@ -1,4 +1,4 @@
-﻿namespace Finex.Domain.Enums.Catalog
+﻿namespace Finex.Domain.Enums.Products
 {
     public enum TrackingMode
     {

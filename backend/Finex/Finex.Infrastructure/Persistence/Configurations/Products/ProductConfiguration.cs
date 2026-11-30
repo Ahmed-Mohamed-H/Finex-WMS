@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using System.Text.Json;
 
-namespace Finex.Infrastructure.Persistence.Configurations.Catalog;
+namespace Finex.Infrastructure.Persistence.Configurations.Products;
 
 public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
 {
