@@ -1,6 +1,6 @@
 ﻿using Finex.Domain.Enums.Products;
 
-namespace Finex.Domain.ValueObjects.Catalog;
+namespace Finex.Domain.ValueObjects.Products;
 
 public sealed record PhysicalProperties
 {

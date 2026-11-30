@@ -1,4 +1,6 @@
 ﻿using Finex.Application.Interfaces;
+using Finex.Application.Interfaces.Products;
+using Finex.Application.Services.Products;
 using Finex.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -26,7 +28,7 @@ namespace Finex.Infrastructure
                         errorNumbersToAdd: null);
                 });
             });
-
+            services.AddScoped<IProductService, ProductService>();
             services.AddScoped<IFinexDbContext>(sp => sp.GetRequiredService<FinexDbContext>());
 
             return services;

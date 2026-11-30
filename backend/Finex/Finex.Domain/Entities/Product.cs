@@ -1,5 +1,5 @@
 ﻿using Finex.Domain.Enums.Products;
-using Finex.Domain.ValueObjects.Catalog;
+using Finex.Domain.ValueObjects.Products;
 
 namespace Finex.Domain.Entities;
 
