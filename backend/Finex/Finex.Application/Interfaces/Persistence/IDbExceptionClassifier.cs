@@ -1,0 +1,14 @@
+﻿namespace Finex.Application.Interfaces.Persistence;
+
+public enum UniqueConstraintTarget
+{
+    Unknown = 0,
+    Sku = 1,
+    UnitBarcode = 2,
+    CartonBarcode = 3
+}
+
+public interface IDbExceptionClassifier
+{
+    bool IsUniqueConstraintViolation(Exception exception, out UniqueConstraintTarget target);
+}

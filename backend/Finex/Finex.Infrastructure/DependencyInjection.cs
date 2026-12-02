@@ -1,4 +1,5 @@
 ﻿using Finex.Application.Interfaces;
+using Finex.Application.Interfaces.Persistence;
 using Finex.Application.Interfaces.Products;
 using Finex.Application.Services.Products;
 using Finex.Infrastructure.Persistence;
@@ -31,6 +32,9 @@ namespace Finex.Infrastructure
             services.AddScoped<IProductService, ProductService>();
             services.AddScoped<IFinexDbContext>(sp => sp.GetRequiredService<FinexDbContext>());
 
+            services.AddSingleton<IProductSpecValidator, ProductSpecValidator>();
+            services.AddSingleton<IProductFingerprintService, ProductFingerprintService>();
+            services.AddSingleton<IDbExceptionClassifier, SqlServerDbExceptionClassifier>();
             return services;
         }
     }

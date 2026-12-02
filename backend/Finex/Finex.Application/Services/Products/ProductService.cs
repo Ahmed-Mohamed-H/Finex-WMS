@@ -1,26 +1,21 @@
-﻿using Finex.Application.Common.Models;
+﻿using System.Buffers.Binary;
+using System.Diagnostics;
+using Finex.Application.Common.Models;
+using Finex.Application.Common.Observability;
 using Finex.Application.Common.Results;
 using Finex.Application.DTOs.Catalog;
 using Finex.Application.DTOs.Products;
 using Finex.Application.Interfaces;
 using Finex.Application.Interfaces.Catalog;
+using Finex.Application.Interfaces.Persistence;
 using Finex.Application.Interfaces.Products;
 using Finex.Application.Mappings.Products;
 using Finex.Application.Services.Catalog;
 using Finex.Domain.Entities;
-using Finex.Domain.Enums.Catalog;
 using Finex.Domain.Enums.Products;
-using Finex.Domain.ValueObjects.Catalog;
 using Finex.Domain.ValueObjects.Products;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using System.Diagnostics;
-using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using ZiggyCreatures.Caching.Fusion;
 
 namespace Finex.Application.Services.Products;
@@ -29,18 +24,31 @@ public sealed class ProductService(
     IFinexDbContext dbContext,
     ICategoryCatalogCache catalogCache,
     IFusionCache fusionCache,
+    IProductSpecValidator specValidator,
+    IProductFingerprintService fingerprintService,
+    IDbExceptionClassifier dbExceptionClassifier,
     ILogger<ProductService> logger) : IProductService
 {
     private const int MaxIdempotencyKeyLength = 128;
+    private const int MaxSearchTermLength = 100;
 
-    private static readonly Regex ValidIdempotencyKeyRegex = new(
-        "^[A-Za-z0-9._-]+$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly ActivitySource ProductActivitySource = new("Finex.WMS.API");
+    private static long _catalogVersion;
 
     private static string ProductByIdCacheKey(int id) => $"catalog:products:id:{id}";
-    private static string IdempotencyCacheKey(string actorScope, string key) => $"catalog:products:idempotency:{actorScope}:{key}";
+    private static string ProductBySkuCacheKey(string sku) => $"catalog:products:sku:{sku}";
+    private static string ProductByBarcodeCacheKey(string barcode) => $"catalog:products:bc:{barcode}";
+    private static string IdempotencyCacheKey(string actorScope, string key) => $"catalog:products:idem:{actorScope}:{key}";
+
+    private static string ProductListCacheKey(
+        long version,
+        int? categoryId,
+        ProductStatus? status,
+        StorageZoneType? storageZone,
+        TrackingMode? trackingMode,
+        string? normalizedSearch,
+        int page,
+        int pageSize)
+        => $"catalog:products:list:v{version}:c{categoryId}:s{status}:z{storageZone}:t{trackingMode}:q{normalizedSearch}:p{page}:ps{pageSize}";
 
     private sealed record IdempotentCreateEntry(string PayloadHash, ProductDetailsDto Response);
 
@@ -54,7 +62,7 @@ public sealed class ProductService(
         int pageSize = 20,
         CancellationToken ct = default)
     {
-        using var activity = StartActivity("ProductService.GetProducts");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity("ProductService.GetProducts");
         activity?.SetTag("product.category_id", categoryId);
         activity?.SetTag("product.status", status?.ToString());
         activity?.SetTag("pagination.page", page);
@@ -66,112 +74,126 @@ public sealed class ProductService(
         if (pageSize is < 1 or > 100)
             return Error.Validation("Product.InvalidPageSize", "Page size must be between 1 and 100.");
 
-        if (status.HasValue && !Enum.IsDefined(status.Value))
+        if (status.HasValue && !CatalogReferenceMetadata.IsValidStatus(status.Value))
             return Error.Validation("Product.InvalidStatus", "Invalid product status filter.");
 
-        if (storageZone.HasValue && !Enum.IsDefined(storageZone.Value))
+        if (storageZone.HasValue && !CatalogReferenceMetadata.IsValidStorageZone(storageZone.Value))
             return Error.Validation("Product.InvalidStorageZone", "Invalid storage zone filter.");
 
-        if (trackingMode.HasValue && !Enum.IsDefined(trackingMode.Value))
+        if (trackingMode.HasValue && !CatalogReferenceMetadata.IsValidTrackingMode(trackingMode.Value))
             return Error.Validation("Product.InvalidTrackingMode", "Invalid tracking mode filter.");
 
-        var query = dbContext.Products.AsNoTracking();
-
-        if (categoryId.HasValue)
-            query = query.Where(p => p.CategoryId == categoryId.Value);
-
-        if (status.HasValue)
-            query = query.Where(p => p.Status == status.Value);
-
-        if (storageZone.HasValue)
-            query = query.Where(p => p.PhysicalProperties.StorageZone == storageZone.Value);
-
-        if (trackingMode.HasValue)
-            query = query.Where(p => p.TrackingMode == trackingMode.Value);
-
+        string? term = null;
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim();
-            query = query.Where(p =>
-                p.Sku.StartsWith(term) ||
-                (p.UnitBarcode != null && p.UnitBarcode == term) ||
-                (p.CartonBarcode != null && p.CartonBarcode == term) ||
-                p.Name.Contains(term));
+            term = search.Trim();
+            if (term.Length > MaxSearchTermLength)
+                return Error.Validation("Product.SearchTooLong", $"Search query cannot exceed {MaxSearchTermLength} characters.");
         }
 
-        var totalCount = await query.CountAsync(ct);
+        var currentVersion = Volatile.Read(ref _catalogVersion);
+        var listCacheKey = ProductListCacheKey(
+            currentVersion, categoryId, status, storageZone, trackingMode, term, page, pageSize);
 
-        var items = totalCount == 0
-            ? []
-            : await query
-                .OrderBy(p => p.Name)
-                .ThenBy(p => p.Id)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .Select(p => new ProductSummaryDto(
-                    p.Id,
-                    p.Sku,
-                    p.UnitBarcode,
-                    p.CartonBarcode,
-                    p.Name,
-                    p.CategoryId,
-                    p.Category.Code,
-                    p.Category.Name,
-                    p.PhysicalProperties.PackagingType,
-                    p.PhysicalProperties.PackCapacity,
-                    p.PhysicalProperties.StorageZone,
-                    p.TrackingMode,
-                    p.Status))
-                .ToListAsync(ct);
+        var cachedList = await fusionCache.TryGetAsync<PagedData<ProductSummaryDto>>(listCacheKey, token: ct);
+        if (cachedList.HasValue)
+        {
+            activity?.SetTag("cache.hit", true);
+            activity?.SetTag("product.total_count", cachedList.Value.TotalCount);
+            return cachedList.Value;
+        }
 
-        activity?.SetTag("product.total_count", totalCount);
-        logger.LogDebug("Retrieved {Count} of {Total} products.", items.Count, totalCount);
+        activity?.SetTag("cache.hit", false);
 
-        return new PagedData<ProductSummaryDto>(items, page, pageSize, totalCount);
+        var pagedData = await fusionCache.GetOrSetAsync<PagedData<ProductSummaryDto>>(
+            key: listCacheKey,
+            factory: async (ctx, token) =>
+            {
+                var versionBeforeQuery = Volatile.Read(ref _catalogVersion);
+                var snapshot = await catalogCache.GetSnapshotAsync(token);
+
+                var query = dbContext.Products.AsNoTracking();
+
+                if (categoryId.HasValue)
+                    query = query.Where(p => p.CategoryId == categoryId.Value);
+
+                if (status.HasValue)
+                    query = query.Where(p => p.Status == status.Value);
+
+                if (storageZone.HasValue)
+                    query = query.Where(p => p.PhysicalProperties.StorageZone == storageZone.Value);
+
+                if (trackingMode.HasValue)
+                    query = query.Where(p => p.TrackingMode == trackingMode.Value);
+
+                if (term is not null)
+                {
+                    var upperTerm = term.ToUpperInvariant();
+                    query = query.Where(p =>
+                        p.Sku.StartsWith(upperTerm) ||
+                        (p.UnitBarcode != null && p.UnitBarcode == term) ||
+                        (p.CartonBarcode != null && p.CartonBarcode == term) ||
+                        p.Name.Contains(term));
+                }
+
+                var totalCount = await query.CountAsync(token);
+
+                List<ProductSummaryDto> items;
+                if (totalCount == 0)
+                {
+                    items = [];
+                }
+                else
+                {
+                    var rows = await query
+                        .OrderBy(p => p.Name)
+                        .ThenBy(p => p.Id)
+                        .Skip((page - 1) * pageSize)
+                        .Take(pageSize)
+                        .Select(ProductProjections.ToSummaryRow)
+                        .ToListAsync(token);
+
+                    items = new List<ProductSummaryDto>(rows.Count);
+                    foreach (var row in rows)
+                        items.Add(row.HydrateSummary(snapshot.ById));
+                }
+
+                if (Volatile.Read(ref _catalogVersion) != versionBeforeQuery)
+                    ctx.Options.SetDuration(TimeSpan.Zero);
+
+                return new PagedData<ProductSummaryDto>(items, page, pageSize, totalCount);
+            },
+            options => options
+                .SetDuration(TimeSpan.FromSeconds(25))
+                .SetFactoryTimeouts(TimeSpan.FromMilliseconds(850), TimeSpan.FromSeconds(5)),
+            token: ct);
+
+        activity?.SetTag("product.total_count", pagedData.TotalCount);
+        logger.LogDebug("Retrieved {Count} of {Total} products.", pagedData.Items.Count, pagedData.TotalCount);
+        return pagedData;
     }
 
     public async Task<Result<ProductDetailsDto>> GetProductByIdAsync(int id, CancellationToken ct = default)
     {
-        using var activity = StartActivity("ProductService.GetProductById");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity("ProductService.GetProductById");
         activity?.SetTag("product.id", id);
 
         if (id < 1)
             return Error.Validation("Product.InvalidId", "Product ID must be a positive integer.");
 
-        var cacheKey = ProductByIdCacheKey(id);
-        var cacheHit = true;
-
-        var dto = await fusionCache.GetOrSetAsync<ProductDetailsDto?>(
-            key: cacheKey,
-            factory: async (ctx, token) =>
-            {
-                cacheHit = false;
-                var entity = await dbContext.Products
-                    .AsNoTracking()
-                    .Include(p => p.Category)
-                    .FirstOrDefaultAsync(p => p.Id == id, token);
-
-                if (entity is null)
-                {
-                    ctx.Options.SetDuration(TimeSpan.Zero);
-                    return null;
-                }
-
-                return entity.ToDetailsDto();
-            },
-            options => options
-                .SetDuration(TimeSpan.FromMinutes(15))
-                .SetEagerRefresh(0.8f)
-                .SetFailSafe(true, TimeSpan.FromHours(1), TimeSpan.FromSeconds(10))
-                .SetFactoryTimeouts(TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(5)),
-            token: ct);
-
-        activity?.SetTag("cache.hit", cacheHit);
+        var dto = await GetCachedDetailsAsync(
+            ProductByIdCacheKey(id),
+            activity,
+            token => dbContext.Products
+                .AsNoTracking()
+                .Where(p => p.Id == id)
+                .Select(ProductProjections.ToDetailsRow)
+                .FirstOrDefaultAsync(token),
+            ct);
 
         if (dto is null)
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Product.NotFound");
-            logger.LogWarning("Product {ProductId} was not found.", id);
             return Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
         }
 
@@ -180,7 +202,7 @@ public sealed class ProductService(
 
     public async Task<Result<ProductDetailsDto>> GetProductBySkuAsync(string sku, CancellationToken ct = default)
     {
-        using var activity = StartActivity("ProductService.GetProductBySku");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity("ProductService.GetProductBySku");
 
         if (string.IsNullOrWhiteSpace(sku))
             return Error.Validation("Product.InvalidSku", "SKU is required.");
@@ -188,23 +210,28 @@ public sealed class ProductService(
         var normalizedSku = sku.Trim().ToUpperInvariant();
         activity?.SetTag("product.sku", normalizedSku);
 
-        var entity = await dbContext.Products
-            .AsNoTracking()
-            .Include(p => p.Category)
-            .FirstOrDefaultAsync(p => p.Sku == normalizedSku, ct);
+        var dto = await GetCachedDetailsAsync(
+            ProductBySkuCacheKey(normalizedSku),
+            activity,
+            token => dbContext.Products
+                .AsNoTracking()
+                .Where(p => p.Sku == normalizedSku)
+                .Select(ProductProjections.ToDetailsRow)
+                .FirstOrDefaultAsync(token),
+            ct);
 
-        if (entity is null)
+        if (dto is null)
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Product.NotFound");
             return Error.NotFound("Product.NotFound", $"Product with SKU '{normalizedSku}' was not found.");
         }
 
-        return entity.ToDetailsDto();
+        return dto;
     }
 
     public async Task<Result<ProductDetailsDto>> GetProductByBarcodeAsync(string barcode, CancellationToken ct = default)
     {
-        using var activity = StartActivity("ProductService.GetProductByBarcode");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity("ProductService.GetProductByBarcode");
 
         if (string.IsNullOrWhiteSpace(barcode))
             return Error.Validation("Product.InvalidBarcode", "Barcode is required.");
@@ -212,20 +239,32 @@ public sealed class ProductService(
         var normalizedBarcode = barcode.Trim();
         activity?.SetTag("product.barcode", normalizedBarcode);
 
-        var entity = await dbContext.Products
-            .AsNoTracking()
-            .Include(p => p.Category)
-            .FirstOrDefaultAsync(
-                p => p.UnitBarcode == normalizedBarcode || p.CartonBarcode == normalizedBarcode,
-                ct);
+        var dto = await GetCachedDetailsAsync(
+            ProductByBarcodeCacheKey(normalizedBarcode),
+            activity,
+            token =>
+            {
+                var unitMatch = dbContext.Products
+                    .AsNoTracking()
+                    .Where(p => p.UnitBarcode == normalizedBarcode)
+                    .Select(ProductProjections.ToDetailsRow);
 
-        if (entity is null)
+                var cartonMatch = dbContext.Products
+                    .AsNoTracking()
+                    .Where(p => p.CartonBarcode == normalizedBarcode)
+                    .Select(ProductProjections.ToDetailsRow);
+
+                return unitMatch.Concat(cartonMatch).FirstOrDefaultAsync(token);
+            },
+            ct);
+
+        if (dto is null)
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Product.NotFound");
             return Error.NotFound("Product.NotFound", $"Product with barcode '{normalizedBarcode}' was not found.");
         }
 
-        return entity.ToDetailsDto();
+        return dto;
     }
 
     public async Task<Result<ProductDetailsDto>> CreateProductAsync(
@@ -234,49 +273,10 @@ public sealed class ProductService(
         string? actorId = null,
         CancellationToken ct = default)
     {
-        using var activity = StartActivity("ProductService.CreateProduct");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity("ProductService.CreateProduct");
         var normalizedSku = dto.Sku.Trim().ToUpperInvariant();
         activity?.SetTag("product.sku", normalizedSku);
         activity?.SetTag("product.category_id", dto.CategoryId);
-
-        string? scopedIdemCacheKey = null;
-        string? requestFingerprint = null;
-
-        if (!string.IsNullOrWhiteSpace(idempotencyKey))
-        {
-            var trimmedKey = idempotencyKey.Trim();
-            if (trimmedKey.Length > MaxIdempotencyKeyLength || !ValidIdempotencyKeyRegex.IsMatch(trimmedKey))
-            {
-                return Error.Validation(
-                    "Product.InvalidIdempotencyKey",
-                    $"Idempotency-Key must be at most {MaxIdempotencyKeyLength} characters and contain only letters, numbers, dots, hyphens, or underscores.");
-            }
-
-            var actorScope = NormalizeActorScope(actorId);
-            scopedIdemCacheKey = IdempotencyCacheKey(actorScope, trimmedKey);
-            requestFingerprint = ComputeCreateFingerprint(dto);
-
-            var cached = await fusionCache.TryGetAsync<IdempotentCreateEntry>(scopedIdemCacheKey, token: ct);
-            if (cached.HasValue)
-            {
-                if (!string.Equals(cached.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
-                {
-                    activity?.SetStatus(ActivityStatusCode.Error, "Product.IdempotencyKeyReused");
-                    logger.LogWarning(
-                        "Rejected CreateProduct request: Idempotency-Key '{IdempotencyKey}' for actor '{ActorScope}' was reused with a different payload.",
-                        trimmedKey,
-                        actorScope);
-
-                    return Error.Conflict(
-                        "Product.IdempotencyKeyReused",
-                        "This Idempotency-Key was already used with a different request payload.");
-                }
-
-                activity?.SetTag("idempotency.replayed", true);
-                logger.LogInformation("Replayed idempotent CreateProduct request for SKU {Sku}.", normalizedSku);
-                return cached.Value.Response;
-            }
-        }
 
         var categoryResult = await ResolveCategoryAndSchemaAsync(dto.CategoryId, ct);
         if (categoryResult.IsFailure)
@@ -288,7 +288,7 @@ public sealed class ProductService(
         var (categoryNode, effectiveSchema) = categoryResult.Value;
         var targetStatus = dto.ActivateImmediately ? ProductStatus.Active : ProductStatus.Draft;
 
-        var specsResult = ValidateAndNormalizeSpecs(
+        var specsResult = specValidator.ValidateAndNormalizeSpecs(
             dto.TechnicalSpecs,
             effectiveSchema,
             enforceRequired: targetStatus == ProductStatus.Active);
@@ -296,47 +296,61 @@ public sealed class ProductService(
         if (specsResult.IsFailure)
         {
             activity?.SetStatus(ActivityStatusCode.Error, specsResult.Error.Code);
-            logger.LogWarning("Product creation rejected ({ErrorCode}) for SKU {Sku}.", specsResult.Error.Code, normalizedSku);
             return specsResult.Error;
         }
 
         var normalizedUnitBarcode = NormalizeOptional(dto.UnitBarcode);
         var normalizedCartonBarcode = NormalizeOptional(dto.CartonBarcode);
 
-        var uniquenessResult = await CheckUniquenessSingleRoundTripAsync(
-            normalizedSku,
-            normalizedUnitBarcode,
-            normalizedCartonBarcode,
-            excludeProductId: null,
-            ct);
+        string? scopedIdemCacheKey = null;
+        string? requestFingerprint = null;
 
-        if (uniquenessResult.IsFailure)
+        if (!string.IsNullOrWhiteSpace(idempotencyKey))
         {
-            activity?.SetStatus(ActivityStatusCode.Error, uniquenessResult.Error.Code);
-            logger.LogWarning("Product creation rejected ({ErrorCode}) for SKU {Sku}.", uniquenessResult.Error.Code, normalizedSku);
-            return uniquenessResult.Error;
+            var trimmedKey = idempotencyKey.Trim();
+            if (trimmedKey.Length > MaxIdempotencyKeyLength ||
+                trimmedKey.AsSpan().IndexOfAnyExcept(CatalogReferenceMetadata.AllowedIdempotencyKeyChars) >= 0)
+            {
+                return Error.Validation(
+                    "Product.InvalidIdempotencyKey",
+                    $"Idempotency-Key must be at most {MaxIdempotencyKeyLength} characters and contain only letters, numbers, dots, hyphens, or underscores.");
+            }
+
+            var actorScope = fingerprintService.ComputeActorScopeHash(actorId);
+            scopedIdemCacheKey = IdempotencyCacheKey(actorScope, trimmedKey);
+            requestFingerprint = fingerprintService.ComputeCanonicalCreateFingerprint(
+                dto,
+                normalizedSku,
+                normalizedUnitBarcode,
+                normalizedCartonBarcode,
+                specsResult.Value);
+
+            var cachedIdem = await fusionCache.TryGetAsync<IdempotentCreateEntry>(scopedIdemCacheKey, token: ct);
+            if (cachedIdem.HasValue)
+            {
+                if (!string.Equals(cachedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, "Product.IdempotencyKeyReused");
+                    return Error.Conflict(
+                        "Product.IdempotencyKeyReused",
+                        "This Idempotency-Key was already used with a different request payload.");
+                }
+
+                activity?.SetTag("idempotency.replayed", true);
+                return cachedIdem.Value.Response;
+            }
         }
 
-        PhysicalProperties physicalProps;
-        try
-        {
-            physicalProps = new PhysicalProperties(
-                dto.PhysicalProperties.GrossWeightGrams,
-                dto.PhysicalProperties.NetWeightGrams,
-                dto.PhysicalProperties.LengthCm,
-                dto.PhysicalProperties.WidthCm,
-                dto.PhysicalProperties.HeightCm,
-                dto.PhysicalProperties.PackagingType,
-                dto.PhysicalProperties.PackCapacity,
-                dto.PhysicalProperties.StorageZone,
-                dto.PhysicalProperties.CartonsPerPallet);
-        }
-        catch (ArgumentException ex)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, "Product.InvalidPhysicalProperties");
-            logger.LogWarning(ex, "Invalid physical properties for SKU {Sku}.", normalizedSku);
-            return Error.Validation("Product.InvalidPhysicalProperties", "Physical properties values are invalid.");
-        }
+        var physicalProps = new PhysicalProperties(
+            dto.PhysicalProperties.GrossWeightGrams,
+            dto.PhysicalProperties.NetWeightGrams,
+            dto.PhysicalProperties.LengthCm,
+            dto.PhysicalProperties.WidthCm,
+            dto.PhysicalProperties.HeightCm,
+            dto.PhysicalProperties.PackagingType,
+            dto.PhysicalProperties.PackCapacity,
+            dto.PhysicalProperties.StorageZone,
+            dto.PhysicalProperties.CartonsPerPallet);
 
         var product = new Product
         {
@@ -358,26 +372,27 @@ public sealed class ProductService(
 
         try
         {
-            await dbContext.ExecuteInTransactionAsync(async token =>
-            {
-                dbContext.Products.Add(product);
-                await dbContext.SaveChangesAsync(token);
-            }, ct);
+            dbContext.Products.Add(product);
+            await dbContext.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        catch (DbUpdateException ex) when (dbExceptionClassifier.IsUniqueConstraintViolation(ex, out var target))
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Product.DuplicateConflict");
-            logger.LogWarning(ex, "Unique constraint conflict while creating product {Sku}.", normalizedSku);
-            return Error.Conflict("Product.DuplicateConflict", "A product with the same SKU or barcode already exists.");
+            return MapDuplicateConflictError(target, normalizedSku, normalizedUnitBarcode, normalizedCartonBarcode);
         }
 
-        var detailsDto = product.ToDetailsDtoWithCategory(categoryNode.Code, categoryNode.Name);
+        Interlocked.Increment(ref _catalogVersion);
+        await InvalidateProductKeysAsync(
+            product.Id,
+            oldSku: null,
+            newSku: product.Sku,
+            oldUnitBarcode: null,
+            newUnitBarcode: product.UnitBarcode,
+            oldCartonBarcode: null,
+            newCartonBarcode: product.CartonBarcode,
+            ct);
 
-        await fusionCache.SetAsync(
-            ProductByIdCacheKey(product.Id),
-            detailsDto,
-            options => options.SetDuration(TimeSpan.FromMinutes(15)),
-            token: ct);
+        var detailsDto = product.ToDetailsDtoWithCategory(categoryNode.Code, categoryNode.Name);
 
         if (scopedIdemCacheKey is not null && requestFingerprint is not null)
         {
@@ -390,11 +405,8 @@ public sealed class ProductService(
 
         activity?.SetTag("product.id", product.Id);
         logger.LogInformation(
-            "Created product {ProductId} ({Sku}) with status {Status} under category {CategoryCode}.",
-            product.Id,
-            product.Sku,
-            product.Status,
-            categoryNode.Code);
+            "Created product {ProductId} ({Sku}) with status {Status}.",
+            product.Id, product.Sku, product.Status);
 
         return detailsDto;
     }
@@ -404,14 +416,14 @@ public sealed class ProductService(
         UpdateProductDto dto,
         CancellationToken ct = default)
     {
-        using var activity = StartActivity("ProductService.UpdateProduct");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity("ProductService.UpdateProduct");
         activity?.SetTag("product.id", id);
 
         if (id < 1)
             return Error.Validation("Product.InvalidId", "Product ID must be a positive integer.");
 
         if (!TryDecodeRowVersion(dto.RowVersion, out var clientRowVersion))
-            return Error.Validation("Product.InvalidRowVersion", "RowVersion must be a valid concurrency token.");
+            return Error.Validation("Product.InvalidRowVersion", "RowVersion must be a valid non-zero concurrency token.");
 
         var categoryResult = await ResolveCategoryAndSchemaAsync(dto.CategoryId, ct);
         if (categoryResult.IsFailure)
@@ -421,312 +433,281 @@ public sealed class ProductService(
         }
 
         var (categoryNode, effectiveSchema) = categoryResult.Value;
+
+        var product = await dbContext.Products.FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (product is null)
+            return Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
+
+        if (product.Status == ProductStatus.Archived)
+            return Error.Conflict("Product.ArchivedLocked", "Archived products cannot be modified.");
+
+        var shelfLifeResult = ValidateActiveShelfLifeRule(dto.TrackingMode, dto.ShelfLifeDays, product.Status);
+        if (shelfLifeResult.IsFailure)
+            return shelfLifeResult.Error;
+
+        var specsResult = specValidator.ValidateAndNormalizeSpecs(
+            dto.TechnicalSpecs,
+            effectiveSchema,
+            enforceRequired: product.Status == ProductStatus.Active);
+
+        if (specsResult.IsFailure)
+            return specsResult.Error;
+
         var normalizedSku = dto.Sku.Trim().ToUpperInvariant();
         var normalizedUnitBarcode = NormalizeOptional(dto.UnitBarcode);
         var normalizedCartonBarcode = NormalizeOptional(dto.CartonBarcode);
 
-        var uniquenessResult = await CheckUniquenessSingleRoundTripAsync(
-            normalizedSku,
-            normalizedUnitBarcode,
-            normalizedCartonBarcode,
-            excludeProductId: id,
-            ct);
+        var oldSku = product.Sku;
+        var oldUnitBarcode = product.UnitBarcode;
+        var oldCartonBarcode = product.CartonBarcode;
 
-        if (uniquenessResult.IsFailure)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, uniquenessResult.Error.Code);
-            return uniquenessResult.Error;
-        }
+        dbContext.Products.Entry(product).Property(p => p.RowVersion).OriginalValue = clientRowVersion;
 
-        Product? updatedProduct = null;
-        Error? domainError = null;
+        product.Sku = normalizedSku;
+        product.UnitBarcode = normalizedUnitBarcode;
+        product.CartonBarcode = normalizedCartonBarcode;
+        product.Name = dto.Name.Trim();
+        product.Description = NormalizeOptional(dto.Description);
+        product.CategoryId = dto.CategoryId;
+        product.PhysicalProperties = new PhysicalProperties(
+            dto.PhysicalProperties.GrossWeightGrams,
+            dto.PhysicalProperties.NetWeightGrams,
+            dto.PhysicalProperties.LengthCm,
+            dto.PhysicalProperties.WidthCm,
+            dto.PhysicalProperties.HeightCm,
+            dto.PhysicalProperties.PackagingType,
+            dto.PhysicalProperties.PackCapacity,
+            dto.PhysicalProperties.StorageZone,
+            dto.PhysicalProperties.CartonsPerPallet);
+        product.TechnicalSpecs = specsResult.Value;
+        product.TrackingMode = dto.TrackingMode;
+        product.ShelfLifeDays = dto.ShelfLifeDays;
+        product.MaxStackLayers = dto.MaxStackLayers;
+        product.MinStockLevel = dto.MinStockLevel;
+        product.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
         try
         {
-            await dbContext.ExecuteInTransactionAsync(async token =>
-            {
-                var product = await dbContext.Products.FirstOrDefaultAsync(p => p.Id == id, token);
-                if (product is null)
-                {
-                    domainError = Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
-                    return;
-                }
-
-                if (product.Status == ProductStatus.Archived)
-                {
-                    domainError = Error.Conflict("Product.ArchivedLocked", "Archived products cannot be modified.");
-                    return;
-                }
-
-                var specsResult = ValidateAndNormalizeSpecs(
-                    dto.TechnicalSpecs,
-                    effectiveSchema,
-                    enforceRequired: product.Status == ProductStatus.Active);
-
-                if (specsResult.IsFailure)
-                {
-                    domainError = specsResult.Error;
-                    return;
-                }
-
-                PhysicalProperties physicalProps;
-                try
-                {
-                    physicalProps = new PhysicalProperties(
-                        dto.PhysicalProperties.GrossWeightGrams,
-                        dto.PhysicalProperties.NetWeightGrams,
-                        dto.PhysicalProperties.LengthCm,
-                        dto.PhysicalProperties.WidthCm,
-                        dto.PhysicalProperties.HeightCm,
-                        dto.PhysicalProperties.PackagingType,
-                        dto.PhysicalProperties.PackCapacity,
-                        dto.PhysicalProperties.StorageZone,
-                        dto.PhysicalProperties.CartonsPerPallet);
-                }
-                catch (ArgumentException ex)
-                {
-                    logger.LogWarning(ex, "Invalid physical properties while updating product {ProductId}.", id);
-                    domainError = Error.Validation("Product.InvalidPhysicalProperties", "Physical properties values are invalid.");
-                    return;
-                }
-
-                dbContext.Products.Entry(product).Property(p => p.RowVersion).OriginalValue = clientRowVersion;
-
-                product.Sku = normalizedSku;
-                product.UnitBarcode = normalizedUnitBarcode;
-                product.CartonBarcode = normalizedCartonBarcode;
-                product.Name = dto.Name.Trim();
-                product.Description = NormalizeOptional(dto.Description);
-                product.CategoryId = dto.CategoryId;
-                product.PhysicalProperties = physicalProps;
-                product.TechnicalSpecs = specsResult.Value;
-                product.TrackingMode = dto.TrackingMode;
-                product.ShelfLifeDays = dto.ShelfLifeDays;
-                product.MaxStackLayers = dto.MaxStackLayers;
-                product.MinStockLevel = dto.MinStockLevel;
-                product.UpdatedAtUtc = DateTimeOffset.UtcNow;
-
-                await dbContext.SaveChangesAsync(token);
-                updatedProduct = product;
-            }, ct);
+            await dbContext.SaveChangesAsync(ct);
         }
         catch (DbUpdateConcurrencyException)
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Product.ConcurrencyConflict");
-            logger.LogWarning("Concurrency conflict while updating product {ProductId}.", id);
             return Error.Conflict("Product.ConcurrencyConflict", "The product was modified by another user. Reload and retry.");
         }
-        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        catch (DbUpdateException ex) when (dbExceptionClassifier.IsUniqueConstraintViolation(ex, out var target))
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Product.DuplicateConflict");
-            logger.LogWarning(ex, "Unique constraint conflict while updating product {ProductId}.", id);
-            return Error.Conflict("Product.DuplicateConflict", "A product with the same SKU or barcode already exists.");
+            return MapDuplicateConflictError(target, normalizedSku, normalizedUnitBarcode, normalizedCartonBarcode);
         }
 
-        if (domainError is not null)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, domainError.Code);
-            return domainError;
-        }
+        Interlocked.Increment(ref _catalogVersion);
+        await InvalidateProductKeysAsync(
+            id,
+            oldSku,
+            normalizedSku,
+            oldUnitBarcode,
+            normalizedUnitBarcode,
+            oldCartonBarcode,
+            normalizedCartonBarcode,
+            ct);
 
-        var detailsDto = updatedProduct!.ToDetailsDtoWithCategory(categoryNode.Code, categoryNode.Name);
-
-        await fusionCache.SetAsync(
-            ProductByIdCacheKey(id),
-            detailsDto,
-            options => options.SetDuration(TimeSpan.FromMinutes(15)),
-            token: ct);
-
-        logger.LogInformation("Updated product {ProductId} ({Sku}).", id, updatedProduct.Sku);
-        return detailsDto;
+        logger.LogInformation("Updated product {ProductId} ({Sku}).", id, product.Sku);
+        return product.ToDetailsDtoWithCategory(categoryNode.Code, categoryNode.Name);
     }
 
     public async Task<Result> ActivateProductAsync(int id, CancellationToken ct = default)
     {
-        using var activity = StartActivity("ProductService.ActivateProduct");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity("ProductService.ActivateProduct");
         activity?.SetTag("product.id", id);
 
         if (id < 1)
             return Error.Validation("Product.InvalidId", "Product ID must be a positive integer.");
 
-        Error? stateError = null;
-        string? sku = null;
+        var product = await dbContext.Products.FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (product is null)
+            return Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
+
+        if (product.Status == ProductStatus.Active)
+            return Result.Success();
+
+        if (product.Status == ProductStatus.Archived)
+            return Error.Conflict("Product.InvalidStateTransition", "Archived products cannot be activated.");
+
+        var shelfLifeResult = ValidateActiveShelfLifeRule(
+            product.TrackingMode, product.ShelfLifeDays, ProductStatus.Active);
+        if (shelfLifeResult.IsFailure)
+            return shelfLifeResult.Error;
+
+        var categoryResult = await ResolveCategoryAndSchemaAsync(product.CategoryId, ct);
+        if (categoryResult.IsFailure)
+            return categoryResult.Error;
+
+        var (_, effectiveSchema) = categoryResult.Value;
+
+        var specsResult = specValidator.ValidateAndNormalizeSpecs(
+            product.TechnicalSpecs, effectiveSchema, enforceRequired: true);
+        if (specsResult.IsFailure)
+            return specsResult.Error;
+
+        product.TechnicalSpecs = specsResult.Value;
+        product.Status = ProductStatus.Active;
+        product.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
         try
         {
-            await dbContext.ExecuteInTransactionAsync(async token =>
-            {
-                var product = await dbContext.Products.FirstOrDefaultAsync(p => p.Id == id, token);
-                if (product is null)
-                {
-                    stateError = Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
-                    return;
-                }
-
-                if (product.Status == ProductStatus.Active)
-                {
-                    sku = product.Sku;
-                    return;
-                }
-
-                if (product.Status == ProductStatus.Archived)
-                {
-                    stateError = Error.Conflict("Product.InvalidStateTransition", "Archived products cannot be activated.");
-                    return;
-                }
-
-                var categoryResult = await ResolveCategoryAndSchemaAsync(product.CategoryId, token);
-                if (categoryResult.IsFailure)
-                {
-                    stateError = categoryResult.Error;
-                    return;
-                }
-
-                var (_, effectiveSchema) = categoryResult.Value;
-
-                var specsResult = ValidateAndNormalizeSpecs(product.TechnicalSpecs, effectiveSchema, enforceRequired: true);
-                if (specsResult.IsFailure)
-                {
-                    stateError = specsResult.Error;
-                    return;
-                }
-
-                if (product.TrackingMode == TrackingMode.BatchAndExpiry && product.ShelfLifeDays is not > 0)
-                {
-                    stateError = Error.Validation("Product.ShelfLifeRequired", "ShelfLifeDays must be greater than 0 for BatchAndExpiry products.");
-                    return;
-                }
-
-                product.TechnicalSpecs = specsResult.Value;
-                product.Status = ProductStatus.Active;
-                product.UpdatedAtUtc = DateTimeOffset.UtcNow;
-
-                await dbContext.SaveChangesAsync(token);
-                sku = product.Sku;
-            }, ct);
+            await dbContext.SaveChangesAsync(ct);
         }
         catch (DbUpdateConcurrencyException)
         {
             return Error.Conflict("Product.ConcurrencyConflict", "The product was modified concurrently. Please retry.");
         }
 
-        if (stateError is not null)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, stateError.Code);
-            return stateError;
-        }
+        Interlocked.Increment(ref _catalogVersion);
+        await InvalidateProductKeysAsync(
+            id, product.Sku, product.Sku, product.UnitBarcode, product.UnitBarcode, product.CartonBarcode, product.CartonBarcode, ct);
 
-        await fusionCache.RemoveAsync(ProductByIdCacheKey(id), token: ct);
-        logger.LogInformation("Activated product {ProductId} ({Sku}).", id, sku);
+        logger.LogInformation("Activated product {ProductId} ({Sku}).", id, product.Sku);
         return Result.Success();
     }
 
-    public async Task<Result> DiscontinueProductAsync(int id, CancellationToken ct = default)
+    public Task<Result> DiscontinueProductAsync(int id, CancellationToken ct = default)
+        => TransitionSimpleStatusAsync(
+            id,
+            targetStatus: ProductStatus.Discontinued,
+            requiredCurrentStatus: ProductStatus.Active,
+            invalidTransitionMessage: "Only Active products can be discontinued.",
+            operationName: "ProductService.DiscontinueProduct",
+            ct);
+
+    public Task<Result> ArchiveProductAsync(int id, CancellationToken ct = default)
+        => TransitionSimpleStatusAsync(
+            id,
+            targetStatus: ProductStatus.Archived,
+            requiredCurrentStatus: null,
+            invalidTransitionMessage: "Product cannot be archived.",
+            operationName: "ProductService.ArchiveProduct",
+            ct);
+
+    private async Task<Result> TransitionSimpleStatusAsync(
+        int id,
+        ProductStatus targetStatus,
+        ProductStatus? requiredCurrentStatus,
+        string invalidTransitionMessage,
+        string operationName,
+        CancellationToken ct)
     {
-        using var activity = StartActivity("ProductService.DiscontinueProduct");
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(operationName);
         activity?.SetTag("product.id", id);
 
         if (id < 1)
             return Error.Validation("Product.InvalidId", "Product ID must be a positive integer.");
 
-        Error? stateError = null;
-        string? sku = null;
+        var meta = await dbContext.Products
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.Status, p.Sku, p.UnitBarcode, p.CartonBarcode, p.RowVersion })
+            .FirstOrDefaultAsync(ct);
 
-        try
-        {
-            await dbContext.ExecuteInTransactionAsync(async token =>
-            {
-                var product = await dbContext.Products.FirstOrDefaultAsync(p => p.Id == id, token);
-                if (product is null)
-                {
-                    stateError = Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
-                    return;
-                }
+        if (meta is null)
+            return Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
 
-                if (product.Status == ProductStatus.Discontinued)
-                {
-                    sku = product.Sku;
-                    return;
-                }
+        if (meta.Status == targetStatus)
+            return Result.Success();
 
-                if (product.Status != ProductStatus.Active)
-                {
-                    stateError = Error.Conflict("Product.InvalidStateTransition", "Only Active products can be discontinued.");
-                    return;
-                }
+        if (requiredCurrentStatus.HasValue && meta.Status != requiredCurrentStatus.Value)
+            return Error.Conflict("Product.InvalidStateTransition", invalidTransitionMessage);
 
-                product.Status = ProductStatus.Discontinued;
-                product.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        var affected = await dbContext.Products
+            .Where(p => p.Id == id && p.RowVersion == meta.RowVersion)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(p => p.Status, targetStatus)
+                .SetProperty(p => p.UpdatedAtUtc, now),
+                ct);
 
-                await dbContext.SaveChangesAsync(token);
-                sku = product.Sku;
-            }, ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
+        if (affected == 0)
             return Error.Conflict("Product.ConcurrencyConflict", "The product was modified concurrently. Please retry.");
-        }
 
-        if (stateError is not null)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, stateError.Code);
-            return stateError;
-        }
+        Interlocked.Increment(ref _catalogVersion);
+        await InvalidateProductKeysAsync(
+            id, meta.Sku, meta.Sku, meta.UnitBarcode, meta.UnitBarcode, meta.CartonBarcode, meta.CartonBarcode, ct);
 
-        await fusionCache.RemoveAsync(ProductByIdCacheKey(id), token: ct);
-        logger.LogInformation("Discontinued product {ProductId} ({Sku}).", id, sku);
+        logger.LogInformation("Transitioned product {ProductId} ({Sku}) to {Status}.", id, meta.Sku, targetStatus);
         return Result.Success();
     }
 
-    public async Task<Result> ArchiveProductAsync(int id, CancellationToken ct = default)
+    private async Task<ProductDetailsDto?> GetCachedDetailsAsync(
+        string cacheKey,
+        Activity? activity,
+        Func<CancellationToken, Task<ProductDetailsRow?>> queryFunc,
+        CancellationToken ct)
     {
-        using var activity = StartActivity("ProductService.ArchiveProduct");
-        activity?.SetTag("product.id", id);
-
-        if (id < 1)
-            return Error.Validation("Product.InvalidId", "Product ID must be a positive integer.");
-
-        Error? stateError = null;
-        string? sku = null;
-
-        try
+        var cached = await fusionCache.TryGetAsync<ProductDetailsDto>(cacheKey, token: ct);
+        if (cached.HasValue)
         {
-            await dbContext.ExecuteInTransactionAsync(async token =>
+            activity?.SetTag("cache.hit", true);
+            return cached.Value;
+        }
+
+        activity?.SetTag("cache.hit", false);
+
+        return await fusionCache.GetOrSetAsync<ProductDetailsDto?>(
+            key: cacheKey,
+            factory: async (ctx, token) =>
             {
-                var product = await dbContext.Products.FirstOrDefaultAsync(p => p.Id == id, token);
-                if (product is null)
+                var versionBeforeQuery = Volatile.Read(ref _catalogVersion);
+                var row = await queryFunc(token);
+
+                if (row is null)
                 {
-                    stateError = Error.NotFound("Product.NotFound", $"Product with ID '{id}' was not found.");
-                    return;
+                    ctx.Options.SetDuration(TimeSpan.Zero);
+                    return null;
                 }
 
-                if (product.Status == ProductStatus.Archived)
-                {
-                    sku = product.Sku;
-                    return;
-                }
+                var snapshot = await catalogCache.GetSnapshotAsync(token);
+                var dto = row.HydrateDetails(snapshot.ById);
 
-                product.Status = ProductStatus.Archived;
-                product.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                if (Volatile.Read(ref _catalogVersion) != versionBeforeQuery)
+                    ctx.Options.SetDuration(TimeSpan.Zero);
 
-                await dbContext.SaveChangesAsync(token);
-                sku = product.Sku;
-            }, ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Error.Conflict("Product.ConcurrencyConflict", "The product was modified concurrently. Please retry.");
-        }
+                return dto;
+            },
+            options => options
+                .SetDuration(TimeSpan.FromMinutes(10))
+                .SetEagerRefresh(0.8f)
+                .SetFailSafe(true, TimeSpan.FromHours(1), TimeSpan.FromSeconds(15))
+                .SetFactoryTimeouts(TimeSpan.FromMilliseconds(850), TimeSpan.FromSeconds(5)),
+            token: ct);
+    }
 
-        if (stateError is not null)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, stateError.Code);
-            return stateError;
-        }
-
+    private async Task InvalidateProductKeysAsync(
+        int id,
+        string? oldSku,
+        string newSku,
+        string? oldUnitBarcode,
+        string? newUnitBarcode,
+        string? oldCartonBarcode,
+        string? newCartonBarcode,
+        CancellationToken ct)
+    {
         await fusionCache.RemoveAsync(ProductByIdCacheKey(id), token: ct);
-        logger.LogInformation("Archived product {ProductId} ({Sku}).", id, sku);
-        return Result.Success();
+        await fusionCache.RemoveAsync(ProductBySkuCacheKey(newSku), token: ct);
+
+        if (!string.IsNullOrEmpty(oldSku) && !string.Equals(oldSku, newSku, StringComparison.Ordinal))
+            await fusionCache.RemoveAsync(ProductBySkuCacheKey(oldSku), token: ct);
+
+        if (!string.IsNullOrEmpty(newUnitBarcode))
+            await fusionCache.RemoveAsync(ProductByBarcodeCacheKey(newUnitBarcode), token: ct);
+
+        if (!string.IsNullOrEmpty(oldUnitBarcode) && !string.Equals(oldUnitBarcode, newUnitBarcode, StringComparison.Ordinal))
+            await fusionCache.RemoveAsync(ProductByBarcodeCacheKey(oldUnitBarcode), token: ct);
+
+        if (!string.IsNullOrEmpty(newCartonBarcode))
+            await fusionCache.RemoveAsync(ProductByBarcodeCacheKey(newCartonBarcode), token: ct);
+
+        if (!string.IsNullOrEmpty(oldCartonBarcode) && !string.Equals(oldCartonBarcode, newCartonBarcode, StringComparison.Ordinal))
+            await fusionCache.RemoveAsync(ProductByBarcodeCacheKey(oldCartonBarcode), token: ct);
     }
 
     private async Task<Result<(CategorySnapshotNode Category, EffectiveCategorySchemaDto Schema)>> ResolveCategoryAndSchemaAsync(
@@ -747,222 +728,39 @@ public sealed class ProductService(
         return (categoryNode, effectiveSchema);
     }
 
-    private async Task<Result> CheckUniquenessSingleRoundTripAsync(
+    private static Result ValidateActiveShelfLifeRule(
+        TrackingMode trackingMode,
+        int? shelfLifeDays,
+        ProductStatus status)
+    {
+        if (status == ProductStatus.Active &&
+            trackingMode == TrackingMode.BatchAndExpiry &&
+            shelfLifeDays is not > 0)
+        {
+            return Error.Validation(
+                "Product.ShelfLifeRequired",
+                "ShelfLifeDays must be greater than 0 for active BatchAndExpiry products.");
+        }
+
+        return Result.Success();
+    }
+
+    private static Error MapDuplicateConflictError(
+        UniqueConstraintTarget target,
         string sku,
         string? unitBarcode,
-        string? cartonBarcode,
-        int? excludeProductId,
-        CancellationToken ct)
-    {
-        var query = dbContext.Products.AsNoTracking();
-        if (excludeProductId.HasValue)
-            query = query.Where(p => p.Id != excludeProductId.Value);
-
-        var conflicts = await query
-            .Where(p =>
-                p.Sku == sku ||
-                (unitBarcode != null && (p.UnitBarcode == unitBarcode || p.CartonBarcode == unitBarcode)) ||
-                (cartonBarcode != null && (p.UnitBarcode == cartonBarcode || p.CartonBarcode == cartonBarcode)))
-            .Select(p => new { p.Sku, p.UnitBarcode, p.CartonBarcode })
-            .Take(3)
-            .ToListAsync(ct);
-
-        if (conflicts.Count == 0)
-            return Result.Success();
-
-        if (conflicts.Any(c => string.Equals(c.Sku, sku, StringComparison.OrdinalIgnoreCase)))
-            return Error.Conflict("Product.DuplicateSku", $"A product with SKU '{sku}' already exists.");
-
-        if (unitBarcode is not null && conflicts.Any(c =>
-                string.Equals(c.UnitBarcode, unitBarcode, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(c.CartonBarcode, unitBarcode, StringComparison.OrdinalIgnoreCase)))
+        string? cartonBarcode)
+        => target switch
         {
-            return Error.Conflict("Product.DuplicateUnitBarcode", $"Unit barcode '{unitBarcode}' is already assigned to another product.");
-        }
-
-        return Error.Conflict("Product.DuplicateCartonBarcode", $"Carton barcode '{cartonBarcode}' is already assigned to another product.");
-    }
-
-    private static Result<Dictionary<string, object?>> ValidateAndNormalizeSpecs(
-        IDictionary<string, object?>? rawSpecs,
-        EffectiveCategorySchemaDto schema,
-        bool enforceRequired)
-    {
-        var normalized = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        var definitionsByKey = schema.Attributes.ToDictionary(a => a.Key, StringComparer.OrdinalIgnoreCase);
-
-        if (rawSpecs is not null)
-        {
-            foreach (var (rawKey, rawValue) in rawSpecs)
-            {
-                if (!definitionsByKey.TryGetValue(rawKey, out var def))
-                    return Error.Validation("Product.UnknownTechnicalSpec", $"Attribute '{rawKey}' is not defined in the category schema.");
-
-                var unwrapped = UnwrapJsonElement(rawValue);
-                if (unwrapped is null)
-                {
-                    normalized[def.Key] = null;
-                    continue;
-                }
-
-                var coercedResult = CoerceAndValidateValue(def, unwrapped);
-                if (coercedResult.IsFailure)
-                    return coercedResult.Error;
-
-                normalized[def.Key] = coercedResult.Value;
-            }
-        }
-
-        if (enforceRequired)
-        {
-            foreach (var attr in schema.Attributes.Where(a => a.IsRequired))
-            {
-                if (!normalized.TryGetValue(attr.Key, out var val) ||
-                    val is null ||
-                    (val is string s && string.IsNullOrWhiteSpace(s)))
-                {
-                    return Error.Validation("Product.RequiredTechnicalSpecMissing", $"Required technical specification '{attr.Key}' is missing.");
-                }
-            }
-        }
-
-        return normalized;
-    }
-
-    private static Result<object> CoerceAndValidateValue(AttributeDefinitionDto def, object value)
-    {
-        switch (def.DataType)
-        {
-            case AttributeDataType.String:
-                {
-                    var str = value.ToString()?.Trim();
-                    if (string.IsNullOrEmpty(str))
-                        return Error.Validation("Product.InvalidSpecValue", $"Specification '{def.Key}' cannot be empty.");
-
-                    if (def.AllowedValues is { Count: > 0 })
-                    {
-                        var matched = def.AllowedValues.FirstOrDefault(
-                            allowed => string.Equals(allowed, str, StringComparison.OrdinalIgnoreCase));
-
-                        if (matched is null)
-                            return Error.Validation("Product.InvalidSpecAllowedValue", $"Value for '{def.Key}' is not in the allowed values list.");
-
-                        return matched;
-                    }
-
-                    return str;
-                }
-
-            case AttributeDataType.Number:
-                {
-                    if (value is int or long or float or double or decimal)
-                        return Convert.ToDecimal(value, CultureInfo.InvariantCulture);
-
-                    if (value is string s && decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var num))
-                        return num;
-
-                    return Error.Validation("Product.InvalidSpecType", $"Specification '{def.Key}' expects a numeric value.");
-                }
-
-            case AttributeDataType.Boolean:
-                {
-                    if (value is bool b)
-                        return b;
-
-                    if (value is string s && bool.TryParse(s, out var parsedBool))
-                        return parsedBool;
-
-                    return Error.Validation("Product.InvalidSpecType", $"Specification '{def.Key}' expects a boolean value ('true' or 'false').");
-                }
-
-            default:
-                return Error.Validation("Product.InvalidSpecType", $"Unsupported data type for specification '{def.Key}'.");
-        }
-    }
-
-    private static object? UnwrapJsonElement(object? value)
-    {
-        if (value is not JsonElement element)
-            return value;
-
-        return element.ValueKind switch
-        {
-            JsonValueKind.String => element.GetString(),
-            JsonValueKind.Number => element.TryGetInt64(out var l) ? l : element.GetDecimal(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Null or JsonValueKind.Undefined => null,
-            _ => element.GetRawText()
+            UniqueConstraintTarget.Sku => Error.Conflict(
+                "Product.DuplicateSku", $"A product with SKU '{sku}' already exists."),
+            UniqueConstraintTarget.UnitBarcode => Error.Conflict(
+                "Product.DuplicateUnitBarcode", $"Unit barcode '{unitBarcode}' is already assigned to another product."),
+            UniqueConstraintTarget.CartonBarcode => Error.Conflict(
+                "Product.DuplicateCartonBarcode", $"Carton barcode '{cartonBarcode}' is already assigned to another product."),
+            _ => Error.Conflict(
+                "Product.DuplicateConflict", "A product with the same SKU or barcode already exists.")
         };
-    }
-
-    private static string NormalizeActorScope(string? actorId)
-    {
-        if (string.IsNullOrWhiteSpace(actorId))
-            return "anonymous";
-
-        var sanitized = new string(actorId.Trim().Where(ch => char.IsLetterOrDigit(ch) || ch is '.' or '_' or '-' or '@').ToArray());
-        return string.IsNullOrEmpty(sanitized) ? "anonymous" : sanitized;
-    }
-
-    private static string ComputeCreateFingerprint(CreateProductDto dto)
-    {
-        var canonicalSpecs = dto.TechnicalSpecs is null || dto.TechnicalSpecs.Count == 0
-            ? []
-            : dto.TechnicalSpecs
-                .Select(kvp => new KeyValuePair<string, object?>(
-                    kvp.Key.Trim().ToLowerInvariant(),
-                    NormalizeSpecValueForFingerprint(kvp.Value)))
-                .OrderBy(kvp => kvp.Key, StringComparer.Ordinal)
-                .ToList();
-
-        var canonicalPayload = new
-        {
-            Sku = dto.Sku.Trim().ToUpperInvariant(),
-            UnitBarcode = NormalizeOptional(dto.UnitBarcode),
-            CartonBarcode = NormalizeOptional(dto.CartonBarcode),
-            Name = dto.Name.Trim(),
-            Description = NormalizeOptional(dto.Description),
-            dto.CategoryId,
-            PhysicalProperties = new
-            {
-                GrossWeightGrams = dto.PhysicalProperties.GrossWeightGrams.ToString("G29", CultureInfo.InvariantCulture),
-                NetWeightGrams = dto.PhysicalProperties.NetWeightGrams.ToString("G29", CultureInfo.InvariantCulture),
-                LengthCm = dto.PhysicalProperties.LengthCm.ToString("G29", CultureInfo.InvariantCulture),
-                WidthCm = dto.PhysicalProperties.WidthCm.ToString("G29", CultureInfo.InvariantCulture),
-                HeightCm = dto.PhysicalProperties.HeightCm.ToString("G29", CultureInfo.InvariantCulture),
-                dto.PhysicalProperties.PackagingType,
-                dto.PhysicalProperties.PackCapacity,
-                dto.PhysicalProperties.StorageZone,
-                dto.PhysicalProperties.CartonsPerPallet
-            },
-            TechnicalSpecs = canonicalSpecs,
-            dto.TrackingMode,
-            dto.ShelfLifeDays,
-            dto.MaxStackLayers,
-            dto.MinStockLevel,
-            dto.ActivateImmediately
-        };
-
-        var canonicalJson = JsonSerializer.Serialize(canonicalPayload);
-        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson));
-        return Convert.ToHexString(hashBytes);
-    }
-
-    private static object? NormalizeSpecValueForFingerprint(object? rawValue)
-    {
-        var unwrapped = UnwrapJsonElement(rawValue);
-
-        return unwrapped switch
-        {
-            null => null,
-            string s => string.IsNullOrWhiteSpace(s) ? null : s.Trim(),
-            bool b => b,
-            int or long or float or double or decimal =>
-                Convert.ToDecimal(unwrapped, CultureInfo.InvariantCulture).ToString("G29", CultureInfo.InvariantCulture),
-            _ => unwrapped.ToString()?.Trim()
-        };
-    }
 
     private static bool TryDecodeRowVersion(string rowVersionBase64, out byte[] rowVersion)
     {
@@ -970,24 +768,17 @@ public sealed class ProductService(
         if (string.IsNullOrWhiteSpace(rowVersionBase64))
             return false;
 
-        try
-        {
-            rowVersion = Convert.FromBase64String(rowVersionBase64);
-            return rowVersion.Length == 8;
-        }
-        catch (FormatException)
-        {
+        Span<byte> buffer = stackalloc byte[8];
+        if (!Convert.TryFromBase64String(rowVersionBase64, buffer, out var bytesWritten) || bytesWritten != 8)
             return false;
-        }
+
+        if (BinaryPrimitives.ReadUInt64BigEndian(buffer) == 0)
+            return false;
+
+        rowVersion = buffer.ToArray();
+        return true;
     }
 
     private static string? NormalizeOptional(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-    private static Activity? StartActivity(string operationName)
-        => Activity.Current?.Source.StartActivity(operationName, ActivityKind.Internal)
-           ?? ProductActivitySource.StartActivity(operationName, ActivityKind.Internal);
-
-    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
-        => ex.InnerException is SqlException { Number: 2601 or 2627 };
 }

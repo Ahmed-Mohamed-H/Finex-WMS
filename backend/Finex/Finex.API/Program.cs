@@ -94,7 +94,7 @@ try
         branch => branch.UseMiddleware<ApiSecurityMiddleware>());
 
     app.MapControllers();
-
+    app.MapGet("/loaderio-61d944d32cc3ec219362aade2d6c13fc", () => "loaderio-61d944d32cc3ec219362aade2d6c13fc");
     await app.RunAsync();
 }
 catch (Exception ex) when (ex is not HostAbortedException)

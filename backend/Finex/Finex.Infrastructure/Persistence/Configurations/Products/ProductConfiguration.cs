@@ -96,9 +96,9 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
             v => DeserializeSpecs(v));
 
         var specsComparer = new ValueComparer<Dictionary<string, object?>>(
-            (a, b) => JsonSerializer.Serialize(a, SpecsJsonOptions) == JsonSerializer.Serialize(b, SpecsJsonOptions),
-            v => JsonSerializer.Serialize(v, SpecsJsonOptions).GetHashCode(),
-            v => DeserializeSpecs(JsonSerializer.Serialize(v, SpecsJsonOptions)));
+            (a, b) => AreSpecsEqual(a, b),
+            v => ComputeSpecsHashCode(v),
+            v => new Dictionary<string, object?>(v, StringComparer.OrdinalIgnoreCase));
 
         builder.Property(p => p.TechnicalSpecs)
             .HasColumnType("json")
@@ -119,8 +119,61 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
             .HasFilter("[CartonBarcode] IS NOT NULL")
             .HasDatabaseName("UX_Products_CartonBarcode");
 
-        builder.HasIndex(p => new { p.CategoryId, p.Status })
-            .HasDatabaseName("IX_Products_CategoryId_Status");
+        builder.HasIndex(p => new { p.Name, p.Id })
+            .IncludeProperties(p => new
+            {
+                p.CategoryId,
+                p.Status,
+                p.Sku,
+                p.UnitBarcode,
+                p.CartonBarcode,
+                p.TrackingMode
+            })
+            .HasDatabaseName("IX_Products_Name_Id");
+
+        builder.HasIndex(p => new { p.Status, p.CategoryId, p.Name, p.Id })
+            .IncludeProperties(p => new
+            {
+                p.Sku,
+                p.UnitBarcode,
+                p.CartonBarcode,
+                p.TrackingMode
+            })
+            .HasDatabaseName("IX_Products_Status_Category_Name_Id");
+    }
+
+    private static bool AreSpecsEqual(Dictionary<string, object?>? a, Dictionary<string, object?>? b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+
+        if (a is null || b is null || a.Count != b.Count)
+            return false;
+
+        foreach (var (key, valA) in a)
+        {
+            if (!b.TryGetValue(key, out var valB) || !Equals(valA, valB))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static int ComputeSpecsHashCode(Dictionary<string, object?>? specs)
+    {
+        if (specs is null || specs.Count == 0)
+            return 0;
+
+        var entriesHash = 0;
+        foreach (var (key, val) in specs)
+        {
+            var entryHash = HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(key),
+                val);
+            entriesHash ^= entryHash;
+        }
+
+        return HashCode.Combine(specs.Count, entriesHash);
     }
 
     private static Dictionary<string, object?> DeserializeSpecs(string json)

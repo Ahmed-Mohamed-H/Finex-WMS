@@ -198,6 +198,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_Products_CartonBarcode")
                         .HasFilter("[CartonBarcode] IS NOT NULL");
 
+                    b.HasIndex("CategoryId");
+
                     b.HasIndex("Sku")
                         .IsUnique()
                         .HasDatabaseName("UX_Products_Sku");
@@ -207,8 +209,15 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_Products_UnitBarcode")
                         .HasFilter("[UnitBarcode] IS NOT NULL");
 
-                    b.HasIndex("CategoryId", "Status")
-                        .HasDatabaseName("IX_Products_CategoryId_Status");
+                    b.HasIndex("Name", "Id")
+                        .HasDatabaseName("IX_Products_Name_Id");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("Name", "Id"), new[] { "CategoryId", "Status", "Sku", "UnitBarcode", "CartonBarcode", "TrackingMode" });
+
+                    b.HasIndex("Status", "CategoryId", "Name", "Id")
+                        .HasDatabaseName("IX_Products_Status_Category_Name_Id");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("Status", "CategoryId", "Name", "Id"), new[] { "Sku", "UnitBarcode", "CartonBarcode", "TrackingMode" });
 
                     b.ToTable("Products", null, t =>
                         {
@@ -416,7 +425,7 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.OwnsOne("Finex.Domain.ValueObjects.Catalog.PhysicalProperties", "PhysicalProperties", b1 =>
+                    b.OwnsOne("Finex.Domain.ValueObjects.Products.PhysicalProperties", "PhysicalProperties", b1 =>
                         {
                             b1.Property<int>("ProductId")
                                 .HasColumnType("int");

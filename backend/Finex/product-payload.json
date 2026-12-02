@@ -1,0 +1,19 @@
+﻿{
+  "sku": "LOAD-TEST-SKU-001",
+  "barcode": "622000000001",
+  "name": "Load Test Product",
+  "categoryId": 1,
+  "storageZone": 1,
+  "trackingMode": 1,
+  "status": 1,
+  "physicalProperties": {
+    "widthCm": 10,
+    "heightCm": 10,
+    "lengthCm": 10,
+    "storageZone": 1,
+    "packCapacity": 1,
+    "packagingType": 1,
+    "netWeightGrams": 500,
+    "grossWeightGrams": 550
+  }
+}
