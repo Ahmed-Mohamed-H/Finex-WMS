@@ -1,5 +1,5 @@
 ﻿using Finex.Application.DTOs.Products;
-using Finex.Domain.Entities;
+using Finex.Domain.Entities.Products;
 using Finex.Domain.ValueObjects.Products;
 using Riok.Mapperly.Abstractions;
 

@@ -1,4 +1,5 @@
-﻿using Finex.Domain.Enums.Products;
+﻿using Finex.Domain.Entities.Production;
+using Finex.Domain.Enums.Products;
 
 namespace Finex.Domain.Entities;
 

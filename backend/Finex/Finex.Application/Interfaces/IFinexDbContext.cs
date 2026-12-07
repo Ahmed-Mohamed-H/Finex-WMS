@@ -1,4 +1,7 @@
 ﻿using Finex.Domain.Entities;
+using Finex.Domain.Entities.Catalog;
+using Finex.Domain.Entities.Production;
+using Finex.Domain.Entities.Products;
 using Microsoft.EntityFrameworkCore;
 
 namespace Finex.Application.Interfaces;

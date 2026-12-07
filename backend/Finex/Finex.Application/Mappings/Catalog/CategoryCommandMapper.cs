@@ -1,5 +1,5 @@
 ﻿using Finex.Application.DTOs.Catalog;
-using Finex.Domain.Entities;
+using Finex.Domain.Entities.Catalog;
 using Riok.Mapperly.Abstractions;
 
 namespace Finex.Application.Mappings.Catalog

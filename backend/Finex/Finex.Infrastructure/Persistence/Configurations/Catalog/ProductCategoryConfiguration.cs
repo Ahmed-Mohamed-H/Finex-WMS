@@ -1,4 +1,4 @@
-﻿using Finex.Domain.Entities;
+﻿using Finex.Domain.Entities.Catalog;
 using Finex.Domain.ValueObjects.Catalog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;

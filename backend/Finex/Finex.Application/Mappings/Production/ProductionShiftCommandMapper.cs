@@ -1,5 +1,6 @@
 ﻿using Finex.Application.DTOs.Production;
 using Finex.Domain.Entities;
+using Finex.Domain.Entities.Production;
 using Finex.Domain.Enums.Production;
 using Riok.Mapperly.Abstractions;
 

@@ -1,5 +1,8 @@
 ﻿using Finex.Application.Interfaces;
 using Finex.Domain.Entities;
+using Finex.Domain.Entities.Catalog;
+using Finex.Domain.Entities.Production;
+using Finex.Domain.Entities.Products;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;

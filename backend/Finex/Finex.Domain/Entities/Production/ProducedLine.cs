@@ -1,4 +1,4 @@
-﻿namespace Finex.Domain.Entities
+﻿namespace Finex.Domain.Entities.Production
 {
     public class ProducedLine
     {

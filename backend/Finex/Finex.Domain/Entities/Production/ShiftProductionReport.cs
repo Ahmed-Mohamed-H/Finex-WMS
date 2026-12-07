@@ -1,6 +1,6 @@
 ﻿using Finex.Domain.Enums.Production;
 
-namespace Finex.Domain.Entities;
+namespace Finex.Domain.Entities.Production;
 
 public sealed class ShiftProductionReport
 {

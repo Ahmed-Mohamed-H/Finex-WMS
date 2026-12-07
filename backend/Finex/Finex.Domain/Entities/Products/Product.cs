@@ -1,7 +1,8 @@
-﻿using Finex.Domain.Enums.Products;
+﻿using Finex.Domain.Entities.Catalog;
+using Finex.Domain.Enums.Products;
 using Finex.Domain.ValueObjects.Products;
 
-namespace Finex.Domain.Entities;
+namespace Finex.Domain.Entities.Products;
 
 public sealed class Product
 {

@@ -1,6 +1,6 @@
 ﻿using Finex.Domain.ValueObjects.Catalog;
 
-namespace Finex.Domain.Entities
+namespace Finex.Domain.Entities.Catalog
 {
     public sealed class ProductCategory
     {

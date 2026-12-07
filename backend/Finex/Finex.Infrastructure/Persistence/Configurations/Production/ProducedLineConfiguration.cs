@@ -1,4 +1,4 @@
-﻿using Finex.Domain.Entities;
+﻿using Finex.Domain.Entities.Production;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 

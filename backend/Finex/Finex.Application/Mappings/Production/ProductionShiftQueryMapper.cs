@@ -1,5 +1,5 @@
 ﻿using Finex.Application.DTOs.Production;
-using Finex.Domain.Entities;
+using Finex.Domain.Entities.Production;
 using Riok.Mapperly.Abstractions;
 
 namespace Finex.Application.Mappings;
