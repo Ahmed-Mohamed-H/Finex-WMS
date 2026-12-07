@@ -15,4 +15,8 @@
     <None Remove="Exceptions\**" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Folder Include="Entities\Warehouses\" />
+  </ItemGroup>
+
 </Project>
