@@ -17,5 +17,6 @@ namespace Finex.Domain.Entities.Warehouses
         public decimal TotalDistanceFromDockMeters { get; set; }
         public long MaxLoadWeightGrams { get; set; }
         public bool IsActive { get; set; } = true;
+        public ICollection<StorageBin> Bins { get; set; } = [];
     }
 }
