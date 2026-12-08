@@ -3,6 +3,7 @@ using Finex.Domain.Entities;
 using Finex.Domain.Entities.Catalog;
 using Finex.Domain.Entities.Production;
 using Finex.Domain.Entities.Products;
+using Finex.Domain.Entities.Warehouses;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
@@ -17,6 +18,15 @@ public class FinexDbContext(DbContextOptions<FinexDbContext> options)
     public DbSet<ProducedLineSsccBarcode> ProducedLineSsccBarcodes => Set<ProducedLineSsccBarcode>();
     public DbSet<ProductCategory> ProductCategories => Set<ProductCategory>();
     public DbSet<Product> Products => Set<Product>();
+
+    public DbSet<Warehouse> Warehouses => Set<Warehouse>();
+    public DbSet<WarehouseZone> WarehouseZones => Set<WarehouseZone>();
+    public DbSet<WarehouseAisle> WarehouseAisles => Set<WarehouseAisle>();
+    public DbSet<WarehouseRack> WarehouseRacks => Set<WarehouseRack>();
+    public DbSet<StorageBin> StorageBins => Set<StorageBin>();
+    public DbSet<BinStockItem> BinStockItems => Set<BinStockItem>();
+    public DbSet<StockTransferOrder> StockTransferOrders => Set<StockTransferOrder>();
+    public DbSet<StockTransferItem> StockTransferItems => Set<StockTransferItem>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

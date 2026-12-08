@@ -2,6 +2,7 @@
 using Finex.Domain.Entities.Catalog;
 using Finex.Domain.Entities.Production;
 using Finex.Domain.Entities.Products;
+using Finex.Domain.Entities.Warehouses;
 using Microsoft.EntityFrameworkCore;
 
 namespace Finex.Application.Interfaces;
@@ -13,6 +14,14 @@ public interface IFinexDbContext
     DbSet<ProducedLineSsccBarcode> ProducedLineSsccBarcodes { get; }
     DbSet<ProductCategory> ProductCategories { get; }
     DbSet<Product> Products { get; }
+    DbSet<Warehouse> Warehouses { get; }
+    DbSet<WarehouseZone> WarehouseZones { get; }
+    DbSet<WarehouseAisle> WarehouseAisles { get; }
+    DbSet<WarehouseRack> WarehouseRacks { get; }
+    DbSet<StorageBin> StorageBins { get; }
+    DbSet<BinStockItem> BinStockItems { get; }
+    DbSet<StockTransferOrder> StockTransferOrders { get; }
+    DbSet<StockTransferItem> StockTransferItems { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 
