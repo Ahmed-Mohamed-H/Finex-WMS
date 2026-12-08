@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Finex.Domain.Enums.Warehouses;
+using System;
 using System.Collections.Generic;
 using System.Text;
 

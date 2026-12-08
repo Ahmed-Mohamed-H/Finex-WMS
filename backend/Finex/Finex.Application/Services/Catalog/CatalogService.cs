@@ -4,6 +4,7 @@ using Finex.Application.Interfaces;
 using Finex.Application.Interfaces.Catalog;
 using Finex.Application.Mappings.Catalog;
 using Finex.Domain.Entities;
+using Finex.Domain.Entities.Catalog;
 using Finex.Domain.ValueObjects.Catalog;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;

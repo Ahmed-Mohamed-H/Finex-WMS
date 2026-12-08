@@ -12,6 +12,7 @@ using Finex.Application.Interfaces.Products;
 using Finex.Application.Mappings.Products;
 using Finex.Application.Services.Catalog;
 using Finex.Domain.Entities;
+using Finex.Domain.Entities.Products;
 using Finex.Domain.Enums.Products;
 using Finex.Domain.ValueObjects.Products;
 using Microsoft.EntityFrameworkCore;

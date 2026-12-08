@@ -22,7 +22,7 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
-            modelBuilder.Entity("Finex.Domain.Entities.ProducedLine", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Catalog.ProductCategory", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -30,40 +30,68 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
-                    b.Property<DateOnly>("ExpiryDate")
-                        .HasColumnType("date");
+                    b.Property<string>("AttributeSchema")
+                        .HasColumnType("json");
 
-                    b.Property<DateOnly>("ProductionDate")
-                        .HasColumnType("date");
-
-                    b.Property<int>("Quantity")
-                        .HasColumnType("int");
-
-                    b.Property<int>("ShiftProductionReportId")
-                        .HasColumnType("int");
-
-                    b.Property<string>("Sku")
+                    b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(50)
                         .IsUnicode(false)
                         .HasColumnType("varchar(50)");
 
-                    b.Property<string>("UnitBarcode")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("datetimeoffset");
 
-                    b.Property<string>("UnitName")
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("Level")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(150)
                         .HasColumnType("nvarchar(150)");
 
+                    b.Property<int?>("ParentCategoryId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("ShiftProductionReportId");
+                    b.HasIndex("Code")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ProductCategories_Code");
 
-                    b.ToTable("ProducedLines", (string)null);
+                    b.HasIndex("Name")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ProductCategories_RootName")
+                        .HasFilter("[ParentCategoryId] IS NULL");
+
+                    b.HasIndex("ParentCategoryId")
+                        .HasDatabaseName("IX_ProductCategories_ParentCategoryId");
+
+                    b.HasIndex("ParentCategoryId", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ProductCategories_ParentId_Name")
+                        .HasFilter("[ParentCategoryId] IS NOT NULL");
+
+                    b.HasIndex("IsActive", "Level", "ParentCategoryId")
+                        .HasDatabaseName("IX_ProductCategories_ActiveHierarchy")
+                        .HasFilter("[IsActive] = 1");
+
+                    b.ToTable("ProductCategories", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ProductCategories_NoSelfParent", "[ParentCategoryId] IS NULL OR [ParentCategoryId] <> [Id]");
+
+                            t.HasCheckConstraint("CK_ProductCategories_ValidLevel", "([ParentCategoryId] IS NULL AND [Level] = 1) OR ([ParentCategoryId] IS NOT NULL AND [Level] >= 2)");
+                        });
                 });
 
             modelBuilder.Entity("Finex.Domain.Entities.ProducedLineSsccBarcode", b =>
@@ -123,7 +151,128 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         });
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.Product", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Production.ProducedLine", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateOnly>("ExpiryDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("ProductionDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ShiftProductionReportId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Sku")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<string>("UnitBarcode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<string>("UnitName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ShiftProductionReportId");
+
+                    b.ToTable("ProducedLines", (string)null);
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Production.ShiftProductionReport", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("LineCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<string>("PlantCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<DateOnly>("ProductionDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTimeOffset?>("ReviewedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ReviewedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("RevisionNumber")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
+                    b.Property<string>("ShiftCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<DateTimeOffset>("ShiftEndedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("ShiftStartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ShiftSupervisorCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<int>("Status")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
+                    b.Property<int?>("SupersededByReportId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SupersededByReportId");
+
+                    b.HasIndex("PlantCode", "LineCode", "ProductionDate", "ShiftCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ShiftProductionReports_ActiveShift")
+                        .HasFilter("[Status] <> 3");
+
+                    b.ToTable("ShiftProductionReports", (string)null);
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Products.Product", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -239,7 +388,7 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         });
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ProductCategory", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.BinStockItem", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -247,34 +396,33 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
-                    b.Property<string>("AttributeSchema")
-                        .HasColumnType("json");
+                    b.Property<int>("AllocatedQuantity")
+                        .HasColumnType("int");
 
-                    b.Property<string>("Code")
+                    b.Property<string>("BatchNumber")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("datetimeoffset");
 
-                    b.Property<string>("Description")
-                        .HasMaxLength(500)
-                        .HasColumnType("nvarchar(500)");
+                    b.Property<DateOnly?>("ExpiryDate")
+                        .HasColumnType("date");
 
-                    b.Property<bool>("IsActive")
-                        .HasColumnType("bit");
-
-                    b.Property<int>("Level")
+                    b.Property<int>("ProductId")
                         .HasColumnType("int");
 
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("nvarchar(150)");
+                    b.Property<DateOnly>("ProductionDate")
+                        .HasColumnType("date");
 
-                    b.Property<int?>("ParentCategoryId")
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("SsccBarcodeId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("StorageBinId")
                         .HasColumnType("int");
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
@@ -282,36 +430,23 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Code")
+                    b.HasIndex("SsccBarcodeId")
                         .IsUnique()
-                        .HasDatabaseName("UX_ProductCategories_Code");
+                        .HasFilter("[SsccBarcodeId] IS NOT NULL");
 
-                    b.HasIndex("Name")
-                        .IsUnique()
-                        .HasDatabaseName("UX_ProductCategories_RootName")
-                        .HasFilter("[ParentCategoryId] IS NULL");
+                    b.HasIndex("ProductId", "ExpiryDate");
 
-                    b.HasIndex("ParentCategoryId")
-                        .HasDatabaseName("IX_ProductCategories_ParentCategoryId");
+                    b.HasIndex("StorageBinId", "ProductId");
 
-                    b.HasIndex("ParentCategoryId", "Name")
-                        .IsUnique()
-                        .HasDatabaseName("UX_ProductCategories_ParentId_Name")
-                        .HasFilter("[ParentCategoryId] IS NOT NULL");
-
-                    b.HasIndex("IsActive", "Level", "ParentCategoryId")
-                        .HasDatabaseName("IX_ProductCategories_ActiveHierarchy")
-                        .HasFilter("[IsActive] = 1");
-
-                    b.ToTable("ProductCategories", null, t =>
+                    b.ToTable("BinStockItems", null, t =>
                         {
-                            t.HasCheckConstraint("CK_ProductCategories_NoSelfParent", "[ParentCategoryId] IS NULL OR [ParentCategoryId] <> [Id]");
+                            t.HasCheckConstraint("CK_BinStockItems_Dates", "[ExpiryDate] IS NULL OR [ExpiryDate] >= [ProductionDate]");
 
-                            t.HasCheckConstraint("CK_ProductCategories_ValidLevel", "([ParentCategoryId] IS NULL AND [Level] = 1) OR ([ParentCategoryId] IS NOT NULL AND [Level] >= 2)");
+                            t.HasCheckConstraint("CK_BinStockItems_Quantities", "[Quantity] > 0 AND [AllocatedQuantity] >= 0 AND [AllocatedQuantity] <= [Quantity]");
                         });
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ShiftProductionReport", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StockTransferItem", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -319,84 +454,462 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
-                    b.Property<string>("LineCode")
+                    b.Property<string>("BatchNumber")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
+                        .HasColumnType("nvarchar(50)");
 
-                    b.Property<string>("PlantCode")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
+                    b.Property<int>("DamagedOrMissingQuantity")
+                        .HasColumnType("int");
+
+                    b.Property<int>("DispatchedQuantity")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly?>("ExpiryDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("ProductId")
+                        .HasColumnType("int");
 
                     b.Property<DateOnly>("ProductionDate")
                         .HasColumnType("date");
 
-                    b.Property<string>("RejectionReason")
-                        .HasMaxLength(500)
-                        .HasColumnType("nvarchar(500)");
+                    b.Property<int>("ReceivedQuantity")
+                        .HasColumnType("int");
 
-                    b.Property<DateTimeOffset?>("ReviewedAtUtc")
-                        .HasColumnType("datetimeoffset");
+                    b.Property<int>("SourceBinId")
+                        .HasColumnType("int");
 
-                    b.Property<string>("ReviewedBy")
-                        .HasMaxLength(100)
-                        .HasColumnType("nvarchar(100)");
+                    b.Property<int?>("SsccBarcodeId")
+                        .HasColumnType("int");
 
-                    b.Property<int>("RevisionNumber")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int")
-                        .HasDefaultValue(1);
-
-                    b.Property<string>("ShiftCode")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
-
-                    b.Property<DateTimeOffset>("ShiftEndedAt")
-                        .HasColumnType("datetimeoffset");
-
-                    b.Property<DateTimeOffset>("ShiftStartedAt")
-                        .HasColumnType("datetimeoffset");
-
-                    b.Property<string>("ShiftSupervisorCode")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
-
-                    b.Property<int>("Status")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int")
-                        .HasDefaultValue(1);
-
-                    b.Property<int?>("SupersededByReportId")
+                    b.Property<int>("StockTransferOrderId")
                         .HasColumnType("int");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("SupersededByReportId");
+                    b.HasIndex("ProductId");
 
-                    b.HasIndex("PlantCode", "LineCode", "ProductionDate", "ShiftCode")
-                        .IsUnique()
-                        .HasDatabaseName("UX_ShiftProductionReports_ActiveShift")
-                        .HasFilter("[Status] <> 3");
+                    b.HasIndex("SourceBinId");
 
-                    b.ToTable("ShiftProductionReports", (string)null);
+                    b.HasIndex("SsccBarcodeId")
+                        .HasFilter("[SsccBarcodeId] IS NOT NULL");
+
+                    b.HasIndex("StockTransferOrderId", "ProductId");
+
+                    b.ToTable("StockTransferItems", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_StockTransferItems_Dates", "[ExpiryDate] IS NULL OR [ExpiryDate] >= [ProductionDate]");
+
+                            t.HasCheckConstraint("CK_StockTransferItems_Quantities", "[DispatchedQuantity] > 0 AND [ReceivedQuantity] >= 0 AND [DamagedOrMissingQuantity] >= 0 AND ([ReceivedQuantity] + [DamagedOrMissingQuantity]) <= [DispatchedQuantity]");
+                        });
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ProducedLine", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StockTransferOrder", b =>
                 {
-                    b.HasOne("Finex.Domain.Entities.ShiftProductionReport", "ShiftProductionReport")
-                        .WithMany("ProducedLines")
-                        .HasForeignKey("ShiftProductionReportId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
 
-                    b.Navigation("ShiftProductionReport");
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTimeOffset?>("ActualArrivalUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("DestinationWarehouseId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("DispatchedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("DispatchedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTimeOffset?>("EstimatedArrivalUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ReceivedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<int>("SourceWarehouseId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TransferNumber")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<int?>("TripId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TransferNumber")
+                        .IsUnique();
+
+                    b.HasIndex("TripId")
+                        .HasFilter("[TripId] IS NOT NULL");
+
+                    b.HasIndex("DestinationWarehouseId", "Status");
+
+                    b.HasIndex("SourceWarehouseId", "Status");
+
+                    b.ToTable("StockTransferOrders", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_StockTransferOrders_ArrivalSequence", "[ActualArrivalUtc] IS NULL OR [DispatchedAtUtc] IS NULL OR [ActualArrivalUtc] >= [DispatchedAtUtc]");
+
+                            t.HasCheckConstraint("CK_StockTransferOrders_DifferentWarehouses", "[SourceWarehouseId] <> [DestinationWarehouseId]");
+
+                            t.HasCheckConstraint("CK_StockTransferOrders_Status", "[Status] IN (1, 2, 3, 4, 5, 6)");
+                        });
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StorageBin", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("AllowMixedBatches")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("AllowMixedSkus")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("BinCode")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<int>("BinNumber")
+                        .HasColumnType("int");
+
+                    b.Property<int>("BinRole")
+                        .HasColumnType("int");
+
+                    b.Property<int>("HeightCm")
+                        .HasColumnType("int");
+
+                    b.Property<int>("LengthCm")
+                        .HasColumnType("int");
+
+                    b.Property<int>("LevelNumber")
+                        .HasColumnType("int");
+
+                    b.Property<string>("LocationBarcode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<long>("MaxWeightGrams")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("OccupiedVolumeCm3")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("OccupiedWeightGrams")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("ReservedVolumeCm3")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("ReservedWeightGrams")
+                        .HasColumnType("bigint");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<int>("WarehouseRackId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("WidthCm")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LocationBarcode")
+                        .IsUnique();
+
+                    b.HasIndex("BinRole", "Status");
+
+                    b.HasIndex("WarehouseRackId", "LevelNumber", "BinNumber")
+                        .IsUnique();
+
+                    b.ToTable("StorageBins", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_StorageBins_BinRole", "[BinRole] IN (1, 2, 3, 4, 5)");
+
+                            t.HasCheckConstraint("CK_StorageBins_Dimensions", "[LengthCm] > 0 AND [WidthCm] > 0 AND [HeightCm] > 0");
+
+                            t.HasCheckConstraint("CK_StorageBins_LevelAndBin", "[LevelNumber] >= 1 AND [BinNumber] >= 1");
+
+                            t.HasCheckConstraint("CK_StorageBins_MaxWeight", "[MaxWeightGrams] > 0");
+
+                            t.HasCheckConstraint("CK_StorageBins_Status", "[Status] IN (1, 2, 3, 4)");
+
+                            t.HasCheckConstraint("CK_StorageBins_VolumeCapacity", "[OccupiedVolumeCm3] >= 0 AND [ReservedVolumeCm3] >= 0 AND ([OccupiedVolumeCm3] + [ReservedVolumeCm3]) <= (CAST([LengthCm] AS bigint) * CAST([WidthCm] AS bigint) * CAST([HeightCm] AS bigint))");
+
+                            t.HasCheckConstraint("CK_StorageBins_WeightCapacity", "[OccupiedWeightGrams] >= 0 AND [ReservedWeightGrams] >= 0 AND ([OccupiedWeightGrams] + [ReservedWeightGrams]) <= [MaxWeightGrams]");
+                        });
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.Warehouse", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(15)
+                        .HasColumnType("nvarchar(15)");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Governorate")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<decimal>("Latitude")
+                        .HasPrecision(10, 8)
+                        .HasColumnType("decimal(10,8)");
+
+                    b.Property<decimal>("Longitude")
+                        .HasPrecision(11, 8)
+                        .HasColumnType("decimal(11,8)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<TimeOnly>("OperatingEndTime")
+                        .HasColumnType("time");
+
+                    b.Property<TimeOnly>("OperatingStartTime")
+                        .HasColumnType("time");
+
+                    b.Property<string>("PlantCode")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("WarehouseType")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("PlantCode")
+                        .IsUnique()
+                        .HasFilter("[PlantCode] IS NOT NULL");
+
+                    b.HasIndex("Governorate", "Status");
+
+                    b.ToTable("Warehouses", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Warehouses_Latitude", "[Latitude] >= -90 AND [Latitude] <= 90");
+
+                            t.HasCheckConstraint("CK_Warehouses_Longitude", "[Longitude] >= -180 AND [Longitude] <= 180");
+
+                            t.HasCheckConstraint("CK_Warehouses_OperatingHours", "[OperatingEndTime] <> [OperatingStartTime]");
+
+                            t.HasCheckConstraint("CK_Warehouses_PlantBufferLinkage", "([WarehouseType] = 1 AND [PlantCode] IS NOT NULL) OR ([WarehouseType] = 2 AND [PlantCode] IS NULL)");
+
+                            t.HasCheckConstraint("CK_Warehouses_Status", "[Status] IN (1, 2, 3)");
+
+                            t.HasCheckConstraint("CK_Warehouses_WarehouseType", "[WarehouseType] IN (1, 2)");
+                        });
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseAisle", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("AisleWidthCm")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
+
+                    b.Property<decimal>("EntranceDistanceFromDockMeters")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("decimal(8,2)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("WarehouseZoneId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WarehouseZoneId", "Code")
+                        .IsUnique();
+
+                    b.ToTable("WarehouseAisles", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_WarehouseAisles_EntranceDistance", "[EntranceDistanceFromDockMeters] >= 0");
+
+                            t.HasCheckConstraint("CK_WarehouseAisles_Width", "[AisleWidthCm] > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseRack", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<long>("MaxLoadWeightGrams")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Side")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("TotalDistanceFromDockMeters")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("decimal(8,2)");
+
+                    b.Property<int>("WarehouseAisleId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WarehouseAisleId", "Code")
+                        .IsUnique();
+
+                    b.ToTable("WarehouseRacks", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_WarehouseRacks_MaxLoadWeight", "[MaxLoadWeightGrams] > 0");
+
+                            t.HasCheckConstraint("CK_WarehouseRacks_Side", "[Side] IN (1, 2)");
+
+                            t.HasCheckConstraint("CK_WarehouseRacks_TotalDistance", "[TotalDistanceFromDockMeters] >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseZone", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<int>("VelocityClass")
+                        .HasColumnType("int");
+
+                    b.Property<int>("WarehouseId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ZoneType")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WarehouseId", "Code")
+                        .IsUnique();
+
+                    b.HasIndex("WarehouseId", "ZoneType", "VelocityClass");
+
+                    b.ToTable("WarehouseZones", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_WarehouseZones_VelocityClass", "[VelocityClass] IN (1, 2, 3)");
+
+                            t.HasCheckConstraint("CK_WarehouseZones_ZoneType", "[ZoneType] IN (1, 2, 3, 4, 5, 6)");
+                        });
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Catalog.ProductCategory", b =>
+                {
+                    b.HasOne("Finex.Domain.Entities.Catalog.ProductCategory", "ParentCategory")
+                        .WithMany("SubCategories")
+                        .HasForeignKey("ParentCategoryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("ParentCategory");
                 });
 
             modelBuilder.Entity("Finex.Domain.Entities.ProducedLineSsccBarcode", b =>
@@ -406,7 +919,7 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ParentSsccId")
                         .OnDelete(DeleteBehavior.Restrict);
 
-                    b.HasOne("Finex.Domain.Entities.ProducedLine", "ProducedLine")
+                    b.HasOne("Finex.Domain.Entities.Production.ProducedLine", "ProducedLine")
                         .WithMany("SsccBarcodes")
                         .HasForeignKey("ProducedLineId")
                         .OnDelete(DeleteBehavior.Cascade)
@@ -417,9 +930,30 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Navigation("ProducedLine");
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.Product", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Production.ProducedLine", b =>
                 {
-                    b.HasOne("Finex.Domain.Entities.ProductCategory", "Category")
+                    b.HasOne("Finex.Domain.Entities.Production.ShiftProductionReport", "ShiftProductionReport")
+                        .WithMany("ProducedLines")
+                        .HasForeignKey("ShiftProductionReportId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ShiftProductionReport");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Production.ShiftProductionReport", b =>
+                {
+                    b.HasOne("Finex.Domain.Entities.Production.ShiftProductionReport", "SupersededByReport")
+                        .WithMany()
+                        .HasForeignKey("SupersededByReportId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.Navigation("SupersededByReport");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Products.Product", b =>
+                {
+                    b.HasOne("Finex.Domain.Entities.Catalog.ProductCategory", "Category")
                         .WithMany()
                         .HasForeignKey("CategoryId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -496,29 +1030,132 @@ namespace Finex.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ProductCategory", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.BinStockItem", b =>
                 {
-                    b.HasOne("Finex.Domain.Entities.ProductCategory", "ParentCategory")
-                        .WithMany("SubCategories")
-                        .HasForeignKey("ParentCategoryId")
+                    b.HasOne("Finex.Domain.Entities.Products.Product", "Product")
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Finex.Domain.Entities.ProducedLineSsccBarcode", "SsccBarcode")
+                        .WithMany()
+                        .HasForeignKey("SsccBarcodeId")
                         .OnDelete(DeleteBehavior.Restrict);
 
-                    b.Navigation("ParentCategory");
+                    b.HasOne("Finex.Domain.Entities.Warehouses.StorageBin", "StorageBin")
+                        .WithMany("StockItems")
+                        .HasForeignKey("StorageBinId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+
+                    b.Navigation("SsccBarcode");
+
+                    b.Navigation("StorageBin");
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ShiftProductionReport", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StockTransferItem", b =>
                 {
-                    b.HasOne("Finex.Domain.Entities.ShiftProductionReport", "SupersededByReport")
+                    b.HasOne("Finex.Domain.Entities.Products.Product", "Product")
                         .WithMany()
-                        .HasForeignKey("SupersededByReportId")
-                        .OnDelete(DeleteBehavior.NoAction);
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
-                    b.Navigation("SupersededByReport");
+                    b.HasOne("Finex.Domain.Entities.Warehouses.StorageBin", "SourceBin")
+                        .WithMany()
+                        .HasForeignKey("SourceBinId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Finex.Domain.Entities.ProducedLineSsccBarcode", "SsccBarcode")
+                        .WithMany()
+                        .HasForeignKey("SsccBarcodeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Finex.Domain.Entities.Warehouses.StockTransferOrder", "StockTransferOrder")
+                        .WithMany("Items")
+                        .HasForeignKey("StockTransferOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+
+                    b.Navigation("SourceBin");
+
+                    b.Navigation("SsccBarcode");
+
+                    b.Navigation("StockTransferOrder");
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ProducedLine", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StockTransferOrder", b =>
                 {
-                    b.Navigation("SsccBarcodes");
+                    b.HasOne("Finex.Domain.Entities.Warehouses.Warehouse", "DestinationWarehouse")
+                        .WithMany()
+                        .HasForeignKey("DestinationWarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Finex.Domain.Entities.Warehouses.Warehouse", "SourceWarehouse")
+                        .WithMany()
+                        .HasForeignKey("SourceWarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("DestinationWarehouse");
+
+                    b.Navigation("SourceWarehouse");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StorageBin", b =>
+                {
+                    b.HasOne("Finex.Domain.Entities.Warehouses.WarehouseRack", "WarehouseRack")
+                        .WithMany("Bins")
+                        .HasForeignKey("WarehouseRackId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("WarehouseRack");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseAisle", b =>
+                {
+                    b.HasOne("Finex.Domain.Entities.Warehouses.WarehouseZone", "WarehouseZone")
+                        .WithMany("Aisles")
+                        .HasForeignKey("WarehouseZoneId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("WarehouseZone");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseRack", b =>
+                {
+                    b.HasOne("Finex.Domain.Entities.Warehouses.WarehouseAisle", "WarehouseAisle")
+                        .WithMany("Racks")
+                        .HasForeignKey("WarehouseAisleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("WarehouseAisle");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseZone", b =>
+                {
+                    b.HasOne("Finex.Domain.Entities.Warehouses.Warehouse", "Warehouse")
+                        .WithMany("Zones")
+                        .HasForeignKey("WarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Warehouse");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Catalog.ProductCategory", b =>
+                {
+                    b.Navigation("SubCategories");
                 });
 
             modelBuilder.Entity("Finex.Domain.Entities.ProducedLineSsccBarcode", b =>
@@ -526,14 +1163,44 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Navigation("ChildContainers");
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ProductCategory", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Production.ProducedLine", b =>
                 {
-                    b.Navigation("SubCategories");
+                    b.Navigation("SsccBarcodes");
                 });
 
-            modelBuilder.Entity("Finex.Domain.Entities.ShiftProductionReport", b =>
+            modelBuilder.Entity("Finex.Domain.Entities.Production.ShiftProductionReport", b =>
                 {
                     b.Navigation("ProducedLines");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StockTransferOrder", b =>
+                {
+                    b.Navigation("Items");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.StorageBin", b =>
+                {
+                    b.Navigation("StockItems");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.Warehouse", b =>
+                {
+                    b.Navigation("Zones");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseAisle", b =>
+                {
+                    b.Navigation("Racks");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseRack", b =>
+                {
+                    b.Navigation("Bins");
+                });
+
+            modelBuilder.Entity("Finex.Domain.Entities.Warehouses.WarehouseZone", b =>
+                {
+                    b.Navigation("Aisles");
                 });
 #pragma warning restore 612, 618
         }
