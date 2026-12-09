@@ -13,6 +13,7 @@ using Scalar.AspNetCore;
 using Serilog;
 using Serilog.Enrichers.Span;
 using Serilog.Events;
+using System.Text.Json.Serialization;
 
 Log.Logger = new LoggerConfiguration()
     .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
@@ -61,7 +62,12 @@ try
     builder.Services.AddControllers(options =>
     {
         options.Filters.Add<FluentValidationActionFilter>();
+    })
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
     });
+
     builder.Services.AddOpenApi();
 
     builder.Services.AddHttpClient(Options.DefaultName, client =>
