@@ -18,23 +18,50 @@ public interface IWarehouseService
 
     Task<Result<WarehouseDetailsDto>> GetWarehouseByIdAsync(int id, CancellationToken ct = default);
 
-    Task<Result<WarehouseDetailsDto>> CreateWarehouseAsync(CreateWarehouseDto dto, CancellationToken ct = default);
+    Task<Result<WarehouseDetailsDto>> CreateWarehouseAsync(
+        CreateWarehouseDto dto,
+        string? idempotencyKey = null,
+        string? actorId = null,
+        CancellationToken ct = default);
 
-    Task<Result<WarehouseDetailsDto>> UpdateWarehouseAsync(int id, UpdateWarehouseDto dto, CancellationToken ct = default);
+    Task<Result<WarehouseDetailsDto>> UpdateWarehouseAsync(
+        int id,
+        UpdateWarehouseDto dto,
+        CancellationToken ct = default);
 
-    Task<Result<WarehouseZoneDto>> CreateZoneAsync(int warehouseId, CreateWarehouseZoneDto dto, CancellationToken ct = default);
+    Task<Result<WarehouseZoneDto>> CreateZoneAsync(
+        int warehouseId,
+        CreateWarehouseZoneDto dto,
+        string? idempotencyKey = null,
+        string? actorId = null,
+        CancellationToken ct = default);
 
     Task<Result<IReadOnlyList<WarehouseAisleDto>>> GetAislesByZoneAsync(int zoneId, CancellationToken ct = default);
 
-    Task<Result<WarehouseAisleDto>> CreateAisleAsync(int zoneId, CreateWarehouseAisleDto dto, CancellationToken ct = default);
+    Task<Result<WarehouseAisleDto>> CreateAisleAsync(
+        int zoneId,
+        CreateWarehouseAisleDto dto,
+        string? idempotencyKey = null,
+        string? actorId = null,
+        CancellationToken ct = default);
 
     Task<Result<IReadOnlyList<WarehouseRackDto>>> GetRacksByAisleAsync(int aisleId, CancellationToken ct = default);
 
-    Task<Result<WarehouseRackDto>> CreateRackAsync(int aisleId, CreateWarehouseRackDto dto, CancellationToken ct = default);
+    Task<Result<WarehouseRackDto>> CreateRackAsync(
+        int aisleId,
+        CreateWarehouseRackDto dto,
+        string? idempotencyKey = null,
+        string? actorId = null,
+        CancellationToken ct = default);
 
     Task<Result<IReadOnlyList<StorageBinSummaryDto>>> GetBinsByRackAsync(int rackId, CancellationToken ct = default);
 
-    Task<Result<BulkGenerateBinsResultDto>> BulkGenerateBinsAsync(int rackId, BulkGenerateBinsDto dto, CancellationToken ct = default);
+    Task<Result<BulkGenerateBinsResultDto>> BulkGenerateBinsAsync(
+        int rackId,
+        BulkGenerateBinsDto dto,
+        string? idempotencyKey = null,
+        string? actorId = null,
+        CancellationToken ct = default);
 
     Task<Result<StorageBinDetailsDto>> GetBinByBarcodeAsync(string locationBarcode, CancellationToken ct = default);
 }

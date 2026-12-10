@@ -1,5 +1,6 @@
 ﻿using Finex.Application.DTOs.Warehouses;
 using Finex.Domain.Entities.Warehouses;
+using Finex.Domain.Enums.Products;
 using Finex.Domain.Enums.Warehouses;
 using Riok.Mapperly.Abstractions;
 
@@ -70,7 +71,7 @@ public static partial class WarehouseMapper
     public static partial StorageBin ToEntity(this BulkGenerateBinsDto dto);
 
     // =========================================================
-    // Entity -> DTO Mappings
+    // Entity & Projection Row -> DTO Mappings
     // =========================================================
 
     [MapperIgnoreSource(nameof(Warehouse.Address))]
@@ -88,7 +89,15 @@ public static partial class WarehouseMapper
     [MapPropertyFromSource(nameof(WarehouseSummaryDto.ReservedWeightGrams), Use = nameof(ComputeReservedWeightGrams))]
     public static partial WarehouseSummaryDto ToSummaryDto(this Warehouse warehouse);
 
+    public static partial WarehouseSummaryDto ToSummaryDto(this WarehouseSummaryRow row);
     public static partial WarehouseDetailsDto ToDetailsDto(this Warehouse warehouse);
+
+    public static partial StorageBinDetailsDto ToDetailsDto(this StorageBinDetailsRowDTO row);
+
+    public static partial WarehouseZoneDto ToDto(this WarehouseZoneRowDTO row);
+    public static partial WarehouseAisleDto ToDto(this WarehouseAisleRowDTO row);
+    public static partial WarehouseRackDto ToDto(this WarehouseRackRowDTO row);
+    public static partial StorageBinSummaryDto ToSummaryDto(this StorageBinSummaryRowDTO row);
 
     [MapperIgnoreSource(nameof(WarehouseZone.Warehouse))]
     [MapProperty("Aisles.Count", nameof(WarehouseZoneDto.AislesCount))]
