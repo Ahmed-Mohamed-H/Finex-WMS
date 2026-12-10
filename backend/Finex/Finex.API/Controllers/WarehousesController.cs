@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
+using System.Security.Claims;
 using Finex.API.Contracts.Common;
-using Finex.API.Observability;
+using Finex.Application.Common.Observability;
 using Finex.Application.DTOs.Warehouses;
 using Finex.Application.Interfaces.Warehouses;
 using Finex.Domain.Enums.Warehouses;
@@ -30,7 +31,7 @@ public sealed class WarehousesController(
         [FromQuery] int pageSize = 20,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.GetAll",
             ActivityKind.Internal);
 
@@ -64,12 +65,13 @@ public sealed class WarehousesController(
     [HttpGet("{id:int:min(1)}")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(ApiResponse<WarehouseDetailsDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<WarehouseDetailsDto>>> GetById(
         int id,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.GetById",
             ActivityKind.Internal);
 
@@ -91,27 +93,24 @@ public sealed class WarehousesController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<WarehouseDetailsDto>>> Create(
-        [FromBody] CreateWarehouseDto request,
+        [FromBody] CreateWarehouseDto dto,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.Create",
             ActivityKind.Internal);
 
-        activity?.SetTag("warehouse.code", request.Code);
-        activity?.SetTag("warehouse.type", request.WarehouseType.ToString());
+        activity?.SetTag("warehouse.code", dto.Code);
+        activity?.SetTag("warehouse.type", dto.WarehouseType.ToString());
 
-        var result = await warehouseService.CreateWarehouseAsync(request, ct);
+        var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var result = await warehouseService.CreateWarehouseAsync(dto, idempotencyKey, actorId, ct);
+
         if (result.IsFailure)
         {
             activity?.SetStatus(ActivityStatusCode.Error, result.Error.Code);
             activity?.SetTag("error.code", result.Error.Code);
-
-            logger.LogWarning(
-                "Warehouse creation failed for code {Code}. Reason: {ErrorCode}",
-                request.Code,
-                result.Error.Code);
-
             return FromResult(result);
         }
 
@@ -120,9 +119,7 @@ public sealed class WarehousesController(
         return CreatedAtAction(
             nameof(GetById),
             new { id = result.Value.Id },
-            ApiResponse<WarehouseDetailsDto>.Ok(
-                result.Value,
-                "Warehouse created successfully with default receiving dock."));
+            ApiResponse<WarehouseDetailsDto>.Ok(result.Value, "Warehouse created successfully."));
     }
 
     [HttpPut("{id:int:min(1)}")]
@@ -135,7 +132,7 @@ public sealed class WarehousesController(
         [FromBody] UpdateWarehouseDto request,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.Update",
             ActivityKind.Internal);
 
@@ -170,20 +167,30 @@ public sealed class WarehousesController(
     public async Task<ActionResult<ApiResponse<WarehouseZoneDto>>> CreateZone(
         int warehouseId,
         [FromBody] CreateWarehouseZoneDto request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.CreateZone",
             ActivityKind.Internal);
 
         activity?.SetTag("warehouse.id", warehouseId);
         activity?.SetTag("zone.code", request.Code);
 
-        var result = await warehouseService.CreateZoneAsync(warehouseId, request, ct);
+        var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var result = await warehouseService.CreateZoneAsync(warehouseId, request, idempotencyKey, actorId, ct);
+
         if (result.IsFailure)
         {
             activity?.SetStatus(ActivityStatusCode.Error, result.Error.Code);
             activity?.SetTag("error.code", result.Error.Code);
+
+            logger.LogWarning(
+                "Warehouse zone creation failed for warehouse {WarehouseId}, code {Code}. Reason: {ErrorCode}",
+                warehouseId,
+                request.Code,
+                result.Error.Code);
+
             return FromResult(result);
         }
 
@@ -197,12 +204,13 @@ public sealed class WarehousesController(
     [HttpGet("zones/{zoneId:int:min(1)}/aisles")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<WarehouseAisleDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<WarehouseAisleDto>>>> GetAislesByZone(
         int zoneId,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.GetAislesByZone",
             ActivityKind.Internal);
 
@@ -227,20 +235,30 @@ public sealed class WarehousesController(
     public async Task<ActionResult<ApiResponse<WarehouseAisleDto>>> CreateAisle(
         int zoneId,
         [FromBody] CreateWarehouseAisleDto request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.CreateAisle",
             ActivityKind.Internal);
 
         activity?.SetTag("zone.id", zoneId);
         activity?.SetTag("aisle.code", request.Code);
 
-        var result = await warehouseService.CreateAisleAsync(zoneId, request, ct);
+        var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var result = await warehouseService.CreateAisleAsync(zoneId, request, idempotencyKey, actorId, ct);
+
         if (result.IsFailure)
         {
             activity?.SetStatus(ActivityStatusCode.Error, result.Error.Code);
             activity?.SetTag("error.code", result.Error.Code);
+
+            logger.LogWarning(
+                "Warehouse aisle creation failed for zone {ZoneId}, code {Code}. Reason: {ErrorCode}",
+                zoneId,
+                request.Code,
+                result.Error.Code);
+
             return FromResult(result);
         }
 
@@ -254,12 +272,13 @@ public sealed class WarehousesController(
     [HttpGet("aisles/{aisleId:int:min(1)}/racks")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<WarehouseRackDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<WarehouseRackDto>>>> GetRacksByAisle(
         int aisleId,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.GetRacksByAisle",
             ActivityKind.Internal);
 
@@ -284,20 +303,30 @@ public sealed class WarehousesController(
     public async Task<ActionResult<ApiResponse<WarehouseRackDto>>> CreateRack(
         int aisleId,
         [FromBody] CreateWarehouseRackDto request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.CreateRack",
             ActivityKind.Internal);
 
         activity?.SetTag("aisle.id", aisleId);
         activity?.SetTag("rack.code", request.Code);
 
-        var result = await warehouseService.CreateRackAsync(aisleId, request, ct);
+        var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var result = await warehouseService.CreateRackAsync(aisleId, request, idempotencyKey, actorId, ct);
+
         if (result.IsFailure)
         {
             activity?.SetStatus(ActivityStatusCode.Error, result.Error.Code);
             activity?.SetTag("error.code", result.Error.Code);
+
+            logger.LogWarning(
+                "Warehouse rack creation failed for aisle {AisleId}, code {Code}. Reason: {ErrorCode}",
+                aisleId,
+                request.Code,
+                result.Error.Code);
+
             return FromResult(result);
         }
 
@@ -315,12 +344,13 @@ public sealed class WarehousesController(
     [HttpGet("racks/{rackId:int:min(1)}/bins")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StorageBinSummaryDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<StorageBinSummaryDto>>>> GetBinsByRack(
         int rackId,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.GetBinsByRack",
             ActivityKind.Internal);
 
@@ -345,9 +375,10 @@ public sealed class WarehousesController(
     public async Task<ActionResult<ApiResponse<BulkGenerateBinsResultDto>>> BulkGenerateBins(
         int rackId,
         [FromBody] BulkGenerateBinsDto request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.BulkGenerateBins",
             ActivityKind.Internal);
 
@@ -356,7 +387,9 @@ public sealed class WarehousesController(
         activity?.SetTag("bins.end_level", request.EndLevel);
         activity?.SetTag("bins.per_level", request.BinsPerLevel);
 
-        var result = await warehouseService.BulkGenerateBinsAsync(rackId, request, ct);
+        var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var result = await warehouseService.BulkGenerateBinsAsync(rackId, request, idempotencyKey, actorId, ct);
+
         if (result.IsFailure)
         {
             activity?.SetStatus(ActivityStatusCode.Error, result.Error.Code);
@@ -382,12 +415,13 @@ public sealed class WarehousesController(
     [HttpGet("bins/by-barcode/{locationBarcode}")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(ApiResponse<StorageBinDetailsDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<StorageBinDetailsDto>>> GetBinByBarcode(
         string locationBarcode,
         CancellationToken ct = default)
     {
-        using var activity = FinexDiagnostics.ActivitySource.StartActivity(
+        using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehousesController.GetBinByBarcode",
             ActivityKind.Internal);
 
