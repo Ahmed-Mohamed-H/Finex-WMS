@@ -653,7 +653,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("LocationBarcode")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasDatabaseName("UX_StorageBins_LocationBarcode");
 
                     b.HasIndex("BinRole", "Status");
 
@@ -750,10 +751,12 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasDatabaseName("UX_Warehouses_Code");
 
                     b.HasIndex("PlantCode")
                         .IsUnique()
+                        .HasDatabaseName("UX_Warehouses_PlantCode")
                         .HasFilter("[PlantCode] IS NOT NULL");
 
                     b.HasIndex("Governorate", "Status");

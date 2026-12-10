@@ -10,9 +10,7 @@ public sealed class SqlServerDbExceptionClassifier : IDbExceptionClassifier
     {
         target = UniqueConstraintTarget.Unknown;
 
-        var sqlEx = exception as SqlException
-                    ?? (exception as DbUpdateException)?.InnerException as SqlException;
-
+        var sqlEx = ExtractSqlException(exception);
         if (sqlEx is not { Number: 2601 or 2627 })
             return false;
 
@@ -24,7 +22,27 @@ public sealed class SqlServerDbExceptionClassifier : IDbExceptionClassifier
             target = UniqueConstraintTarget.UnitBarcode;
         else if (message.Contains("UX_Products_CartonBarcode", StringComparison.OrdinalIgnoreCase))
             target = UniqueConstraintTarget.CartonBarcode;
+        else if (message.Contains("UX_Warehouses_Code", StringComparison.OrdinalIgnoreCase))
+            target = UniqueConstraintTarget.WarehouseCode;
+        else if (message.Contains("UX_Warehouses_PlantCode", StringComparison.OrdinalIgnoreCase))
+            target = UniqueConstraintTarget.WarehousePlantCode;
 
         return true;
     }
+
+    public bool IsForeignKeyViolation(Exception exception, out string? constraintName)
+    {
+        constraintName = null;
+
+        var sqlEx = ExtractSqlException(exception);
+        if (sqlEx is not { Number: 547 })
+            return false;
+
+        constraintName = sqlEx.Message;
+        return true;
+    }
+
+    private static SqlException? ExtractSqlException(Exception exception)
+        => exception as SqlException
+           ?? (exception as DbUpdateException)?.InnerException as SqlException;
 }
