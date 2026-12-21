@@ -14,4 +14,6 @@ public interface IDbExceptionClassifier
 {
     bool IsUniqueConstraintViolation(Exception exception, out UniqueConstraintTarget target);
     bool IsForeignKeyViolation(Exception exception, out string? constraintName);
+    bool IsReferenceConstraintViolation(Exception exception, out string? constraintName);
+    bool IsCheckConstraintViolation(Exception exception, out string? constraintName);
 }
