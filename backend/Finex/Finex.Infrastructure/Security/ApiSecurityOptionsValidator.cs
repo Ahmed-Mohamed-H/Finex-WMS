@@ -4,18 +4,28 @@ namespace Finex.Infrastructure.Security
 {
     public sealed class ApiSecurityOptionsValidator : IValidateOptions<ApiSecurityOptions>
     {
+        private const int MinSecretLength = 32;
+
         public ValidateOptionsResult Validate(string? name, ApiSecurityOptions options)
         {
-            if (string.IsNullOrWhiteSpace(options.CurrentSecret) || options.CurrentSecret.Length < 32)
+            if (options is null)
             {
                 return ValidateOptionsResult.Fail(
-                    $"{ApiSecurityOptions.SectionName}:CurrentSecret must be configured and at least 32 characters long.");
+                    $"{ApiSecurityOptions.SectionName} options must be configured.");
             }
 
-            if (!string.IsNullOrEmpty(options.PreviousSecret) && options.PreviousSecret.Length < 32)
+            if (string.IsNullOrWhiteSpace(options.CurrentSecret) ||
+                options.CurrentSecret.AsSpan().Trim().Length < MinSecretLength)
             {
                 return ValidateOptionsResult.Fail(
-                    $"{ApiSecurityOptions.SectionName}:PreviousSecret must be at least 32 characters long when configured.");
+                    $"{ApiSecurityOptions.SectionName}:CurrentSecret must be configured and contain at least {MinSecretLength} non-whitespace characters.");
+            }
+
+            if (!string.IsNullOrEmpty(options.PreviousSecret) &&
+                options.PreviousSecret.AsSpan().Trim().Length < MinSecretLength)
+            {
+                return ValidateOptionsResult.Fail(
+                    $"{ApiSecurityOptions.SectionName}:PreviousSecret must contain at least {MinSecretLength} non-whitespace characters when configured (leave null or empty to disable).");
             }
 
             return ValidateOptionsResult.Success;
