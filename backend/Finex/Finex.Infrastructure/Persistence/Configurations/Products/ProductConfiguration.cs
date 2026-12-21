@@ -98,7 +98,7 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
         var specsComparer = new ValueComparer<Dictionary<string, object?>>(
             (a, b) => AreSpecsEqual(a, b),
             v => ComputeSpecsHashCode(v),
-            v => new Dictionary<string, object?>(v, StringComparer.OrdinalIgnoreCase));
+            v => SnapshotSpecs(v));
 
         builder.Property(p => p.TechnicalSpecs)
             .HasColumnType("json")
@@ -150,9 +150,47 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
         if (a is null || b is null || a.Count != b.Count)
             return false;
 
+        if (a.Count == 0)
+            return true;
+
+        if (IsOrdinalIgnoreCase(a) && IsOrdinalIgnoreCase(b))
+        {
+            foreach (var (key, valA) in a)
+            {
+                if (!b.TryGetValue(key, out var valB) || !AreSpecValuesEqual(valA, valB))
+                    return false;
+            }
+
+            return true;
+        }
+
+        var normalizedB = new Dictionary<string, object?>(b.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, valB) in b)
+        {
+            if (!normalizedB.TryAdd(key, valB))
+                return AreSpecsEqualExact(a, b);
+        }
+
+        var seenKeys = new HashSet<string>(a.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var (key, valA) in a)
         {
-            if (!b.TryGetValue(key, out var valB) || !Equals(valA, valB))
+            if (!seenKeys.Add(key) ||
+                !normalizedB.TryGetValue(key, out var valB) ||
+                !AreSpecValuesEqual(valA, valB))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreSpecsEqualExact(Dictionary<string, object?> a, Dictionary<string, object?> b)
+    {
+        var exactB = new Dictionary<string, object?>(b, StringComparer.Ordinal);
+        foreach (var (key, valA) in a)
+        {
+            if (!exactB.TryGetValue(key, out var valB) || !AreSpecValuesEqual(valA, valB))
                 return false;
         }
 
@@ -169,11 +207,58 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
         {
             var entryHash = HashCode.Combine(
                 StringComparer.OrdinalIgnoreCase.GetHashCode(key),
-                val);
+                NormalizeSpecValue(val));
             entriesHash ^= entryHash;
         }
 
         return HashCode.Combine(specs.Count, entriesHash);
+    }
+
+    private static Dictionary<string, object?> SnapshotSpecs(Dictionary<string, object?>? specs)
+    {
+        if (specs is null || specs.Count == 0)
+            return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+
+        if (IsOrdinalIgnoreCase(specs))
+            return new Dictionary<string, object?>(specs, StringComparer.OrdinalIgnoreCase);
+
+        var copy = new Dictionary<string, object?>(specs.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in specs)
+        {
+            if (!copy.TryAdd(key, value))
+                return new Dictionary<string, object?>(specs, StringComparer.Ordinal);
+        }
+
+        return copy;
+    }
+
+    private static bool IsOrdinalIgnoreCase(Dictionary<string, object?> dict)
+        => dict.Comparer.Equals(StringComparer.OrdinalIgnoreCase);
+
+    private static bool AreSpecValuesEqual(object? a, object? b)
+        => Equals(NormalizeSpecValue(a), NormalizeSpecValue(b));
+
+    private static object? NormalizeSpecValue(object? value)
+    {
+        if (value is JsonElement element)
+            value = UnwrapJsonElement(element);
+
+        return value switch
+        {
+            null => null,
+            byte v => (decimal)v,
+            sbyte v => (decimal)v,
+            short v => (decimal)v,
+            ushort v => (decimal)v,
+            int v => (decimal)v,
+            uint v => (decimal)v,
+            long v => (decimal)v,
+            ulong v => (decimal)v,
+            decimal v => v,
+            float v when float.IsFinite(v) && v > (float)decimal.MinValue && v < (float)decimal.MaxValue => (decimal)v,
+            double v when double.IsFinite(v) && v > (double)decimal.MinValue && v < (double)decimal.MaxValue => (decimal)v,
+            _ => value
+        };
     }
 
     private static Dictionary<string, object?> DeserializeSpecs(string json)
@@ -186,17 +271,23 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
 
         var result = new Dictionary<string, object?>(raw.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var (key, element) in raw)
-        {
-            result[key] = element.ValueKind switch
-            {
-                JsonValueKind.String => element.GetString(),
-                JsonValueKind.Number => element.TryGetInt64(out var l) ? l : element.GetDecimal(),
-                JsonValueKind.True => true,
-                JsonValueKind.False => false,
-                _ => null
-            };
-        }
+            result[key] = UnwrapJsonElement(element);
 
         return result;
     }
+
+    private static object? UnwrapJsonElement(JsonElement element)
+        => element.ValueKind switch
+        {
+            JsonValueKind.String => element.GetString(),
+            JsonValueKind.Number => element.TryGetInt64(out var l)
+                ? l
+                : element.TryGetDecimal(out var d)
+                    ? d
+                    : element.GetDouble(),
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Null or JsonValueKind.Undefined => null,
+            _ => null
+        };
 }
