@@ -28,6 +28,9 @@ namespace Finex.Infrastructure.Persistence.Configurations.Warehouses
                 .IsRequired()
                 .HasMaxLength(50);
 
+            builder.Property(s => s.RowVersion)
+                .IsRowVersion();
+
             builder.Ignore(s => s.AvailableQuantity);
 
             builder.HasOne(s => s.StorageBin)

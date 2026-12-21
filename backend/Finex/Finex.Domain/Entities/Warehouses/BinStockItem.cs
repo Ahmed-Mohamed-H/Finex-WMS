@@ -25,6 +25,8 @@ namespace Finex.Domain.Entities.Warehouses
         public int Quantity { get; set; }
         public int AllocatedQuantity { get; set; }
 
+        public byte[] RowVersion { get; set; } = [];
+
         public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
         public DateTimeOffset? UpdatedAtUtc { get; set; }
 
