@@ -4,6 +4,7 @@ using Finex.Domain.Entities.Catalog;
 using Finex.Domain.Entities.Production;
 using Finex.Domain.Entities.Products;
 using Finex.Domain.Entities.Warehouses;
+using Finex.Infrastructure.Security;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
@@ -27,6 +28,7 @@ public class FinexDbContext(DbContextOptions<FinexDbContext> options)
     public DbSet<BinStockItem> BinStockItems => Set<BinStockItem>();
     public DbSet<StockTransferOrder> StockTransferOrders => Set<StockTransferOrder>();
     public DbSet<StockTransferItem> StockTransferItems => Set<StockTransferItem>();
+    public DbSet<HmacReplayNonce> HmacReplayNonces => Set<HmacReplayNonce>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
