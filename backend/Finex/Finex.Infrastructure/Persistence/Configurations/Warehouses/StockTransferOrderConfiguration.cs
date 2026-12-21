@@ -43,7 +43,10 @@ namespace Finex.Infrastructure.Persistence.Configurations.Warehouses
 
             builder.Property(o => o.RowVersion)
                 .IsRowVersion();
-
+            builder.Property(o => o.TransferNumber)
+                .IsRequired()
+                .HasMaxLength(30)
+                .IsUnicode(false);
             builder.HasOne(o => o.SourceWarehouse)
                 .WithMany()
                 .HasForeignKey(o => o.SourceWarehouseId)

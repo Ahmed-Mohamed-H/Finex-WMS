@@ -43,11 +43,13 @@ public sealed class StorageBinConfiguration : IEntityTypeConfiguration<StorageBi
 
         builder.Property(b => b.BinCode)
             .IsRequired()
-            .HasMaxLength(10);
+            .HasMaxLength(10)
+            .IsUnicode(false);
 
         builder.Property(b => b.LocationBarcode)
             .IsRequired()
-            .HasMaxLength(50);
+            .HasMaxLength(50)
+            .IsUnicode(false);
 
         builder.Property(b => b.BinRole)
             .IsRequired();

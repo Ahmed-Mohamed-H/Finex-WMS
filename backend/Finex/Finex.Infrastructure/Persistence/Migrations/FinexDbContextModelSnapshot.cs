@@ -173,15 +173,15 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Sku")
                         .IsRequired()
-                        .HasMaxLength(50)
+                        .HasMaxLength(64)
                         .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
+                        .HasColumnType("varchar(64)");
 
                     b.Property<string>("UnitBarcode")
                         .IsRequired()
-                        .HasMaxLength(50)
+                        .HasMaxLength(64)
                         .IsUnicode(false)
-                        .HasColumnType("varchar(50)");
+                        .HasColumnType("varchar(64)");
 
                     b.Property<string>("UnitName")
                         .IsRequired()
@@ -282,7 +282,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("CartonBarcode")
                         .HasMaxLength(64)
-                        .HasColumnType("nvarchar(64)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
 
                     b.Property<int>("CategoryId")
                         .HasColumnType("int");
@@ -317,7 +318,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("Sku")
                         .IsRequired()
                         .HasMaxLength(64)
-                        .HasColumnType("nvarchar(64)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -335,7 +337,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("UnitBarcode")
                         .HasMaxLength(64)
-                        .HasColumnType("nvarchar(64)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("datetimeoffset");
@@ -402,7 +405,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("BatchNumber")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
 
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("datetimeoffset");
@@ -463,7 +467,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("BatchNumber")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
 
                     b.Property<int>("DamagedOrMissingQuantity")
                         .HasColumnType("int");
@@ -557,7 +562,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("TransferNumber")
                         .IsRequired()
                         .HasMaxLength(30)
-                        .HasColumnType("nvarchar(30)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(30)");
 
                     b.Property<int?>("TripId")
                         .HasColumnType("int");
@@ -604,7 +610,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("BinCode")
                         .IsRequired()
                         .HasMaxLength(10)
-                        .HasColumnType("nvarchar(10)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(10)");
 
                     b.Property<int>("BinNumber")
                         .HasColumnType("int");
@@ -624,7 +631,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("LocationBarcode")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(50)");
 
                     b.Property<long>("MaxWeightGrams")
                         .HasColumnType("bigint");
@@ -706,7 +714,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(15)
-                        .HasColumnType("nvarchar(15)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(15)");
 
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("datetimeoffset");
@@ -737,7 +746,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("PlantCode")
                         .HasMaxLength(30)
-                        .HasColumnType("nvarchar(30)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(30)");
 
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
@@ -797,7 +807,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(5)
-                        .HasColumnType("nvarchar(5)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(5)");
 
                     b.Property<decimal>("EntranceDistanceFromDockMeters")
                         .HasPrecision(8, 2)
@@ -833,7 +844,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(5)
-                        .HasColumnType("nvarchar(5)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(5)");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
@@ -877,7 +889,8 @@ namespace Finex.Infrastructure.Persistence.Migrations
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(5)
-                        .HasColumnType("nvarchar(5)");
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(5)");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
@@ -909,6 +922,22 @@ namespace Finex.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_WarehouseZones_ZoneType", "[ZoneType] IN (1, 2, 3, 4, 5, 6)");
                         });
+                });
+
+            modelBuilder.Entity("Finex.Infrastructure.Security.HmacReplayNonce", b =>
+                {
+                    b.Property<byte[]>("NonceHash")
+                        .HasColumnType("binary(32)");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("NonceHash");
+
+                    b.HasIndex("ExpiresAtUtc")
+                        .HasDatabaseName("IX_HmacReplayNonces_ExpiresAtUtc");
+
+                    b.ToTable("HmacReplayNonces", (string)null);
                 });
 
             modelBuilder.Entity("Finex.Domain.Entities.Catalog.ProductCategory", b =>

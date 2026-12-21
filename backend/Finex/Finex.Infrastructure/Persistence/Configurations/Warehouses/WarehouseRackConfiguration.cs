@@ -1,9 +1,6 @@
 ﻿using Finex.Domain.Entities.Warehouses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace Finex.Infrastructure.Persistence.Configurations.Warehouses
 {
@@ -30,7 +27,8 @@ namespace Finex.Infrastructure.Persistence.Configurations.Warehouses
 
             builder.Property(r => r.Code)
                 .IsRequired()
-                .HasMaxLength(5);
+                .HasMaxLength(5)
+                .IsUnicode(false);
 
             builder.Property(r => r.Side)
                 .IsRequired();

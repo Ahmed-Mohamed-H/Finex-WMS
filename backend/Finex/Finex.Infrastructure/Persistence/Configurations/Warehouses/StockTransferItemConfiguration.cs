@@ -27,7 +27,10 @@ namespace Finex.Infrastructure.Persistence.Configurations.Warehouses
             builder.Property(i => i.BatchNumber)
                 .IsRequired()
                 .HasMaxLength(50);
-
+            builder.Property(x => x.BatchNumber)
+                .IsRequired()
+                .HasMaxLength(50)
+                .IsUnicode(false);
             builder.Ignore(i => i.PendingQuantity);
 
             builder.HasOne(i => i.StockTransferOrder)

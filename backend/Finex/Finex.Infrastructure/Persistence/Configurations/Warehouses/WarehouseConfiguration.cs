@@ -39,7 +39,8 @@ public sealed class WarehouseConfiguration : IEntityTypeConfiguration<Warehouse>
 
         builder.Property(w => w.Code)
             .IsRequired()
-            .HasMaxLength(15);
+            .HasMaxLength(15)
+            .IsUnicode(false);
 
         builder.Property(w => w.Name)
             .IsRequired()
@@ -49,7 +50,8 @@ public sealed class WarehouseConfiguration : IEntityTypeConfiguration<Warehouse>
             .IsRequired();
 
         builder.Property(w => w.PlantCode)
-            .HasMaxLength(30);
+            .HasMaxLength(30)
+            .IsUnicode(false);
 
         builder.Property(w => w.Governorate)
             .IsRequired()

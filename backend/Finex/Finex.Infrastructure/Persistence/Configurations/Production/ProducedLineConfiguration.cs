@@ -13,7 +13,7 @@ namespace Finex.Infrastructure.Persistence.Configurations.Production
             builder.HasKey(x => x.Id);
 
             builder.Property(x => x.Sku)
-                .HasMaxLength(50)
+                .HasMaxLength(64)
                 .IsUnicode(false)
                 .IsRequired();
 
@@ -22,7 +22,7 @@ namespace Finex.Infrastructure.Persistence.Configurations.Production
                 .IsRequired();
 
             builder.Property(x => x.UnitBarcode)
-                .HasMaxLength(50)
+                .HasMaxLength(64)
                 .IsUnicode(false)
                 .IsRequired();
 

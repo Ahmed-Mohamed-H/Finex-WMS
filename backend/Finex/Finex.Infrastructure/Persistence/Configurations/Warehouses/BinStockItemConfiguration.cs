@@ -1,9 +1,6 @@
 ﻿using Finex.Domain.Entities.Warehouses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace Finex.Infrastructure.Persistence.Configurations.Warehouses
 {
@@ -26,7 +23,8 @@ namespace Finex.Infrastructure.Persistence.Configurations.Warehouses
 
             builder.Property(s => s.BatchNumber)
                 .IsRequired()
-                .HasMaxLength(50);
+                .HasMaxLength(50)
+                .IsUnicode(false);
 
             builder.Property(s => s.RowVersion)
                 .IsRowVersion();
