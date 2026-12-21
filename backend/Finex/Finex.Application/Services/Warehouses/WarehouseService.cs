@@ -132,7 +132,77 @@ public sealed class WarehouseService(
     private sealed record IdempotentCreateAisleEntry(string PayloadHash, WarehouseAisleDto Response);
     private sealed record IdempotentCreateRackEntry(string PayloadHash, WarehouseRackDto Response);
     private sealed record IdempotentBulkGenerateBinsEntry(string PayloadHash, BulkGenerateBinsResultDto Response);
+    private sealed class IdempotencyLockEntry
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int RefCount { get; set; }
+    }
 
+    private sealed class IdempotencyLockLease(string key, IdempotencyLockEntry entry) : IDisposable
+    {
+        private bool _acquired;
+        private bool _disposed;
+
+        public void MarkAcquired() => _acquired = true;
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            bool shouldDispose;
+            lock (IdempotencyLocksSync)
+            {
+                if (_disposed)
+                    return;
+
+                _disposed = true;
+                if (_acquired)
+                    entry.Semaphore.Release();
+
+                entry.RefCount--;
+                shouldDispose = entry.RefCount == 0;
+                if (shouldDispose)
+                    IdempotencyLocks.Remove(key);
+            }
+
+            if (shouldDispose)
+                entry.Semaphore.Dispose();
+        }
+    }
+
+    private static readonly Lock IdempotencyLocksSync = new();
+    private static readonly Dictionary<string, IdempotencyLockEntry> IdempotencyLocks = new(StringComparer.Ordinal);
+
+    private static async Task<IdempotencyLockLease> AcquireIdempotencyLockAsync(
+        string scopedIdemCacheKey,
+        CancellationToken ct)
+    {
+        IdempotencyLockEntry entry;
+        lock (IdempotencyLocksSync)
+        {
+            if (!IdempotencyLocks.TryGetValue(scopedIdemCacheKey, out entry!))
+            {
+                entry = new IdempotencyLockEntry();
+                IdempotencyLocks[scopedIdemCacheKey] = entry;
+            }
+
+            entry.RefCount++;
+        }
+
+        var lease = new IdempotencyLockLease(scopedIdemCacheKey, entry);
+        try
+        {
+            await entry.Semaphore.WaitAsync(ct);
+            lease.MarkAcquired();
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
     // =========================================================
     // Read Operations (Sub-Millisecond FusionCache + Flat SQL)
     // =========================================================
@@ -1220,13 +1290,12 @@ public sealed class WarehouseService(
 
         return resultDto;
     }
-
     public async Task<Result<WarehouseZoneDto>> CreateZoneAsync(
-        int warehouseId,
-        CreateWarehouseZoneDto dto,
-        string? idempotencyKey = null,
-        string? actorId = null,
-        CancellationToken ct = default)
+    int warehouseId,
+    CreateWarehouseZoneDto dto,
+    string? idempotencyKey = null,
+    string? actorId = null,
+    CancellationToken ct = default)
     {
         using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehouseService.CreateZone",
@@ -1285,6 +1354,28 @@ public sealed class WarehouseService(
             }
         }
 
+        using var idempotencyLock = scopedIdemCacheKey is not null
+            ? await AcquireIdempotencyLockAsync(scopedIdemCacheKey, ct)
+            : null;
+
+        if (scopedIdemCacheKey is not null && requestFingerprint is not null)
+        {
+            var recheckedIdem = await fusionCache.TryGetAsync<IdempotentCreateZoneEntry>(scopedIdemCacheKey, token: ct);
+            if (recheckedIdem.HasValue)
+            {
+                if (!string.Equals(recheckedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, "WarehouseZone.IdempotencyKeyReused");
+                    return Error.Conflict(
+                        "WarehouseZone.IdempotencyKeyReused",
+                        "This Idempotency-Key was already used with a different request payload.");
+                }
+
+                activity?.SetTag("idempotency.replayed", true);
+                return recheckedIdem.Value.Response;
+            }
+        }
+
         var zone = dto.ToEntity();
         zone.WarehouseId = warehouseId;
         zone.Code = normalizedCode;
@@ -1305,17 +1396,6 @@ public sealed class WarehouseService(
         }
         catch (DbUpdateException ex) when (dbExceptionClassifier.IsUniqueConstraintViolation(ex, out _))
         {
-            if (scopedIdemCacheKey is not null && requestFingerprint is not null)
-            {
-                var racedIdem = await fusionCache.TryGetAsync<IdempotentCreateZoneEntry>(scopedIdemCacheKey, token: ct);
-                if (racedIdem.HasValue &&
-                    string.Equals(racedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
-                {
-                    activity?.SetTag("idempotency.replayed", true);
-                    return racedIdem.Value.Response;
-                }
-            }
-
             activity?.SetStatus(ActivityStatusCode.Error, "WarehouseZone.DuplicateCode");
             return Error.Conflict(
                 "WarehouseZone.DuplicateCode",
@@ -1327,18 +1407,21 @@ public sealed class WarehouseService(
             return Error.NotFound("Warehouse.NotFound", $"Warehouse with ID '{warehouseId}' was not found.");
         }
 
-        await InvalidateWarehouseCacheAsync(warehouseId, ct);
-
         var zoneDto = zone.ToDto();
 
+        // Persist idempotency BEFORE read-cache invalidation so no concurrent caller misses it.
         if (scopedIdemCacheKey is not null && requestFingerprint is not null)
         {
             await fusionCache.SetAsync(
                 scopedIdemCacheKey,
                 new IdempotentCreateZoneEntry(requestFingerprint, zoneDto),
-                options => options.SetDuration(TimeSpan.FromHours(24)),
-                token: ct);
+                options => options
+                    .SetDuration(TimeSpan.FromHours(24))
+                    .SetFailSafe(false),
+                token: CancellationToken.None);
         }
+
+        await InvalidateWarehouseCacheAsync(warehouseId, CancellationToken.None);
 
         activity?.SetTag("zone.id", zone.Id);
         activity?.SetTag("db.elapsed_ms", saveSw.Elapsed.TotalMilliseconds);
@@ -1356,13 +1439,12 @@ public sealed class WarehouseService(
 
         return zoneDto;
     }
-
     public async Task<Result<WarehouseAisleDto>> CreateAisleAsync(
-        int zoneId,
-        CreateWarehouseAisleDto dto,
-        string? idempotencyKey = null,
-        string? actorId = null,
-        CancellationToken ct = default)
+    int zoneId,
+    CreateWarehouseAisleDto dto,
+    string? idempotencyKey = null,
+    string? actorId = null,
+    CancellationToken ct = default)
     {
         using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehouseService.CreateAisle",
@@ -1419,6 +1501,28 @@ public sealed class WarehouseService(
             }
         }
 
+        using var idempotencyLock = scopedIdemCacheKey is not null
+            ? await AcquireIdempotencyLockAsync(scopedIdemCacheKey, ct)
+            : null;
+
+        if (scopedIdemCacheKey is not null && requestFingerprint is not null)
+        {
+            var recheckedIdem = await fusionCache.TryGetAsync<IdempotentCreateAisleEntry>(scopedIdemCacheKey, token: ct);
+            if (recheckedIdem.HasValue)
+            {
+                if (!string.Equals(recheckedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, "WarehouseAisle.IdempotencyKeyReused");
+                    return Error.Conflict(
+                        "WarehouseAisle.IdempotencyKeyReused",
+                        "This Idempotency-Key was already used with a different request payload.");
+                }
+
+                activity?.SetTag("idempotency.replayed", true);
+                return recheckedIdem.Value.Response;
+            }
+        }
+
         var warehouseId = await dbContext.WarehouseZones
             .AsNoTracking()
             .Where(z => z.Id == zoneId)
@@ -1452,17 +1556,6 @@ public sealed class WarehouseService(
         }
         catch (DbUpdateException ex) when (dbExceptionClassifier.IsUniqueConstraintViolation(ex, out _))
         {
-            if (scopedIdemCacheKey is not null && requestFingerprint is not null)
-            {
-                var racedIdem = await fusionCache.TryGetAsync<IdempotentCreateAisleEntry>(scopedIdemCacheKey, token: ct);
-                if (racedIdem.HasValue &&
-                    string.Equals(racedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
-                {
-                    activity?.SetTag("idempotency.replayed", true);
-                    return racedIdem.Value.Response;
-                }
-            }
-
             activity?.SetStatus(ActivityStatusCode.Error, "WarehouseAisle.DuplicateCode");
             return Error.Conflict(
                 "WarehouseAisle.DuplicateCode",
@@ -1474,19 +1567,22 @@ public sealed class WarehouseService(
             return Error.NotFound("WarehouseZone.NotFound", $"Warehouse zone with ID '{zoneId}' was not found.");
         }
 
-        await fusionCache.RemoveAsync(AislesByZoneCacheKey(zoneId), token: ct);
-        await InvalidateWarehouseCacheAsync(warehouseId.Value, ct);
-
         var aisleDto = aisle.ToDto();
 
+        // Persist idempotency BEFORE read-cache invalidation so no concurrent caller misses it.
         if (scopedIdemCacheKey is not null && requestFingerprint is not null)
         {
             await fusionCache.SetAsync(
                 scopedIdemCacheKey,
                 new IdempotentCreateAisleEntry(requestFingerprint, aisleDto),
-                options => options.SetDuration(TimeSpan.FromHours(24)),
-                token: ct);
+                options => options
+                    .SetDuration(TimeSpan.FromHours(24))
+                    .SetFailSafe(false),
+                token: CancellationToken.None);
         }
+
+        await fusionCache.RemoveAsync(AislesByZoneCacheKey(zoneId), token: CancellationToken.None);
+        await InvalidateWarehouseCacheAsync(warehouseId.Value, CancellationToken.None);
 
         activity?.SetTag("aisle.id", aisle.Id);
         activity?.SetTag("db.elapsed_ms", saveSw.Elapsed.TotalMilliseconds);
@@ -1504,13 +1600,12 @@ public sealed class WarehouseService(
 
         return aisleDto;
     }
-
     public async Task<Result<WarehouseRackDto>> CreateRackAsync(
-        int aisleId,
-        CreateWarehouseRackDto dto,
-        string? idempotencyKey = null,
-        string? actorId = null,
-        CancellationToken ct = default)
+    int aisleId,
+    CreateWarehouseRackDto dto,
+    string? idempotencyKey = null,
+    string? actorId = null,
+    CancellationToken ct = default)
     {
         using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehouseService.CreateRack",
@@ -1568,6 +1663,28 @@ public sealed class WarehouseService(
             }
         }
 
+        using var idempotencyLock = scopedIdemCacheKey is not null
+            ? await AcquireIdempotencyLockAsync(scopedIdemCacheKey, ct)
+            : null;
+
+        if (scopedIdemCacheKey is not null && requestFingerprint is not null)
+        {
+            var recheckedIdem = await fusionCache.TryGetAsync<IdempotentCreateRackEntry>(scopedIdemCacheKey, token: ct);
+            if (recheckedIdem.HasValue)
+            {
+                if (!string.Equals(recheckedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, "WarehouseRack.IdempotencyKeyReused");
+                    return Error.Conflict(
+                        "WarehouseRack.IdempotencyKeyReused",
+                        "This Idempotency-Key was already used with a different request payload.");
+                }
+
+                activity?.SetTag("idempotency.replayed", true);
+                return recheckedIdem.Value.Response;
+            }
+        }
+
         var aisleInfo = await dbContext.WarehouseAisles
             .AsNoTracking()
             .Where(a => a.Id == aisleId)
@@ -1609,17 +1726,6 @@ public sealed class WarehouseService(
         }
         catch (DbUpdateException ex) when (dbExceptionClassifier.IsUniqueConstraintViolation(ex, out _))
         {
-            if (scopedIdemCacheKey is not null && requestFingerprint is not null)
-            {
-                var racedIdem = await fusionCache.TryGetAsync<IdempotentCreateRackEntry>(scopedIdemCacheKey, token: ct);
-                if (racedIdem.HasValue &&
-                    string.Equals(racedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
-                {
-                    activity?.SetTag("idempotency.replayed", true);
-                    return racedIdem.Value.Response;
-                }
-            }
-
             activity?.SetStatus(ActivityStatusCode.Error, "WarehouseRack.DuplicateCode");
             return Error.Conflict(
                 "WarehouseRack.DuplicateCode",
@@ -1631,19 +1737,22 @@ public sealed class WarehouseService(
             return Error.NotFound("WarehouseAisle.NotFound", $"Warehouse aisle with ID '{aisleId}' was not found.");
         }
 
-        await fusionCache.RemoveAsync(RacksByAisleCacheKey(aisleId), token: ct);
-        await fusionCache.RemoveAsync(AislesByZoneCacheKey(aisleInfo.WarehouseZoneId), token: ct);
-
         var rackDto = rack.ToDto();
 
+        // Persist idempotency BEFORE read-cache invalidation so no concurrent caller misses it.
         if (scopedIdemCacheKey is not null && requestFingerprint is not null)
         {
             await fusionCache.SetAsync(
                 scopedIdemCacheKey,
                 new IdempotentCreateRackEntry(requestFingerprint, rackDto),
-                options => options.SetDuration(TimeSpan.FromHours(24)),
-                token: ct);
+                options => options
+                    .SetDuration(TimeSpan.FromHours(24))
+                    .SetFailSafe(false),
+                token: CancellationToken.None);
         }
+
+        await fusionCache.RemoveAsync(RacksByAisleCacheKey(aisleId), token: CancellationToken.None);
+        await fusionCache.RemoveAsync(AislesByZoneCacheKey(aisleInfo.WarehouseZoneId), token: CancellationToken.None);
 
         activity?.SetTag("rack.id", rack.Id);
         activity?.SetTag("db.elapsed_ms", saveSw.Elapsed.TotalMilliseconds);
@@ -1661,13 +1770,12 @@ public sealed class WarehouseService(
 
         return rackDto;
     }
-
     public async Task<Result<BulkGenerateBinsResultDto>> BulkGenerateBinsAsync(
-     int rackId,
-     BulkGenerateBinsDto dto,
-     string? idempotencyKey = null,
-     string? actorId = null,
-     CancellationToken ct = default)
+    int rackId,
+    BulkGenerateBinsDto dto,
+    string? idempotencyKey = null,
+    string? actorId = null,
+    CancellationToken ct = default)
     {
         using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehouseService.BulkGenerateBins",
@@ -1721,6 +1829,28 @@ public sealed class WarehouseService(
 
                 activity?.SetTag("idempotency.replayed", true);
                 return cachedIdem.Value.Response;
+            }
+        }
+
+        using var idempotencyLock = scopedIdemCacheKey is not null
+            ? await AcquireIdempotencyLockAsync(scopedIdemCacheKey, ct)
+            : null;
+
+        if (scopedIdemCacheKey is not null && requestFingerprint is not null)
+        {
+            var recheckedIdem = await fusionCache.TryGetAsync<IdempotentBulkGenerateBinsEntry>(scopedIdemCacheKey, token: ct);
+            if (recheckedIdem.HasValue)
+            {
+                if (!string.Equals(recheckedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, "StorageBin.IdempotencyKeyReused");
+                    return Error.Conflict(
+                        "StorageBin.IdempotencyKeyReused",
+                        "This Idempotency-Key was already used with a different request payload.");
+                }
+
+                activity?.SetTag("idempotency.replayed", true);
+                return recheckedIdem.Value.Response;
             }
         }
 
@@ -1888,17 +2018,6 @@ public sealed class WarehouseService(
         }
         catch (DbUpdateException ex) when (dbExceptionClassifier.IsUniqueConstraintViolation(ex, out _))
         {
-            if (scopedIdemCacheKey is not null && requestFingerprint is not null)
-            {
-                var racedIdem = await fusionCache.TryGetAsync<IdempotentBulkGenerateBinsEntry>(scopedIdemCacheKey, token: ct);
-                if (racedIdem.HasValue &&
-                    string.Equals(racedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
-                {
-                    activity?.SetTag("idempotency.replayed", true);
-                    return racedIdem.Value.Response;
-                }
-            }
-
             activity?.SetStatus(ActivityStatusCode.Error, "StorageBin.DuplicateConflict");
             return Error.Conflict(
                 "StorageBin.DuplicateConflict",
@@ -1916,37 +2035,27 @@ public sealed class WarehouseService(
 
         if (txOutcome.Error is { } txError)
         {
-            if (txError.Code == "StorageBin.DuplicatePosition" &&
-                scopedIdemCacheKey is not null &&
-                requestFingerprint is not null)
-            {
-                var racedIdem = await fusionCache.TryGetAsync<IdempotentBulkGenerateBinsEntry>(scopedIdemCacheKey, token: ct);
-                if (racedIdem.HasValue &&
-                    string.Equals(racedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
-                {
-                    activity?.SetTag("idempotency.replayed", true);
-                    return racedIdem.Value.Response;
-                }
-            }
-
             activity?.SetStatus(ActivityStatusCode.Error, txError.Code);
             return txError;
         }
 
         var resultDto = txOutcome.Response!;
 
-        await fusionCache.RemoveAsync(BinsByRackCacheKey(rackId), token: ct);
-        await fusionCache.RemoveAsync(RacksByAisleCacheKey(txOutcome.AisleId), token: ct);
-        await InvalidateWarehouseListCacheAsync(ct);
-
+        // Persist idempotency BEFORE read-cache invalidation so no concurrent caller misses it.
         if (scopedIdemCacheKey is not null && requestFingerprint is not null)
         {
             await fusionCache.SetAsync(
                 scopedIdemCacheKey,
                 new IdempotentBulkGenerateBinsEntry(requestFingerprint, resultDto),
-                options => options.SetDuration(TimeSpan.FromHours(24)),
-                token: ct);
+                options => options
+                    .SetDuration(TimeSpan.FromHours(24))
+                    .SetFailSafe(false),
+                token: CancellationToken.None);
         }
+
+        await fusionCache.RemoveAsync(BinsByRackCacheKey(rackId), token: CancellationToken.None);
+        await fusionCache.RemoveAsync(RacksByAisleCacheKey(txOutcome.AisleId), token: CancellationToken.None);
+        await InvalidateWarehouseListCacheAsync(CancellationToken.None);
 
         totalSw.Stop();
         activity?.SetTag("bins.generated_count", resultDto.GeneratedCount);
@@ -1967,7 +2076,6 @@ public sealed class WarehouseService(
 
         return resultDto;
     }
-
     // =========================================================
     // Cache Invalidation Helpers (Multi-Instance Safe via Tags)
     // =========================================================
