@@ -1,9 +1,6 @@
 ﻿using Finex.Application.DTOs.Warehouses;
 using Finex.Domain.Enums.Warehouses;
 using FluentValidation;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace Finex.Application.Validators.Warehouses
 {
@@ -27,6 +24,7 @@ namespace Finex.Application.Validators.Warehouses
             RuleFor(x => x.PlantCode)
                 .NotEmpty().WithMessage("PlantCode is required for a PlantBuffer warehouse.")
                 .MaximumLength(30).WithMessage("PlantCode cannot exceed 30 characters.")
+                .Matches("^[A-Za-z0-9_-]+$").WithMessage("PlantCode can only contain letters, numbers, hyphens, and underscores.")
                 .When(x => x.WarehouseType == WarehouseType.PlantBuffer);
 
             RuleFor(x => x.PlantCode)

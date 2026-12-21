@@ -1,8 +1,6 @@
-﻿using Finex.Application.DTOs.Warehouses;
+﻿using System.Buffers.Binary;
+using Finex.Application.DTOs.Warehouses;
 using FluentValidation;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace Finex.Application.Validators.Warehouses
 {
@@ -37,7 +35,20 @@ namespace Finex.Application.Validators.Warehouses
                 .WithMessage("Operating end time must differ from operating start time.");
 
             RuleFor(x => x.RowVersion)
-                .NotEmpty().WithMessage("RowVersion concurrency token is required.");
+                .NotEmpty().WithMessage("RowVersion concurrency token is required.")
+                .Must(IsValidRowVersionToken)
+                .WithMessage("RowVersion must be a valid non-zero 8-byte Base64 concurrency token.");
+        }
+
+        private static bool IsValidRowVersionToken(string? rv)
+        {
+            if (string.IsNullOrWhiteSpace(rv))
+                return false;
+
+            Span<byte> buffer = stackalloc byte[16];
+            return Convert.TryFromBase64String(rv.Trim(), buffer, out var bytesWritten)
+                   && bytesWritten == 8
+                   && BinaryPrimitives.ReadUInt64BigEndian(buffer[..8]) != 0;
         }
     }
 }
