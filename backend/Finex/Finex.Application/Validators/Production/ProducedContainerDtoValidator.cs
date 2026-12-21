@@ -6,6 +6,8 @@ namespace Finex.Application.Validators.Production;
 
 public sealed class ProducedContainerDtoValidator : AbstractValidator<ProducedContainerDto>
 {
+    internal const int MaxChildContainersPerPallet = 200;
+
     public ProducedContainerDtoValidator()
     {
         RuleFor(x => x.SsccBarcode)
@@ -20,20 +22,28 @@ public sealed class ProducedContainerDtoValidator : AbstractValidator<ProducedCo
             .GreaterThan(0);
 
         RuleFor(x => x.ChildContainers)
+            .Cascade(CascadeMode.Stop)
             .NotNull()
-            .Must(c => c.Count <= 200)
-            .WithMessage("A single pallet cannot contain more than 200 child cartons.");
+            .Must(c => c.Count <= MaxChildContainersPerPallet)
+            .WithMessage($"A single pallet cannot contain more than {MaxChildContainersPerPallet} child cartons.");
 
         RuleFor(x => x.ChildContainers)
             .Empty()
-            .When(x => x.UnitType != PackagingType.Pallet)
+            .When(x => x.UnitType != PackagingType.Pallet && x.ChildContainers is not null)
             .WithMessage("Only Pallet containers can have child containers.");
 
         RuleFor(x => x)
-            .Must(x => x.ChildContainers.Count == 0 || x.ChildContainers.Sum(c => c.UnitsQuantity) == x.UnitsQuantity)
+            .Must(x => x.ChildContainers.Sum(c => (long)c.UnitsQuantity) == x.UnitsQuantity)
+            .When(x => x.ChildContainers is { Count: > 0 and <= MaxChildContainersPerPallet }
+                       && x.ChildContainers.All(c => c is not null))
             .WithMessage("The sum of child cartons' UnitsQuantity must equal the parent pallet's UnitsQuantity.");
 
         RuleForEach(x => x.ChildContainers)
+            .NotNull()
+            .WithMessage("Child container entries cannot be null.");
+
+        RuleForEach(x => x.ChildContainers)
+            .Where(c => c is not null)
             .SetValidator(new ProducedChildContainerDtoValidator());
     }
 }
