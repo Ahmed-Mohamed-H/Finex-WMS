@@ -6,7 +6,7 @@ namespace Finex.Application.Validators.Warehouses;
 public sealed class BulkGenerateBinsDtoValidator : AbstractValidator<BulkGenerateBinsDto>
 {
     private const int MaxRackLevel = 50;
-    private const int MaxBinsPerLevel = 50; // Note: WarehouseService currently allows 100 — align in step 4
+    private const int MaxBinsPerLevel = 100;
     private const int MaxBinsPerBatch = 500;
     private const int MaxBinDimensionCm = 10_000;
     private const long MaxBinWeightGrams = 100_000_000L;

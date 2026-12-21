@@ -53,4 +53,6 @@ public interface IFinexDbContext
         string attributeKey,
         string attributeValue,
         CancellationToken ct = default);
+
+    Task<bool> AcquireRackWriteLockAsync(int rackId, CancellationToken ct = default);
 }

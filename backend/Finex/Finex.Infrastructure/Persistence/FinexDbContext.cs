@@ -173,4 +173,24 @@ public class FinexDbContext(DbContextOptions<FinexDbContext> options)
                 new SqlParameter("@attributeValue", attributeValue))
             .SingleAsync(ct);
     }
+
+
+    public async Task<bool> AcquireRackWriteLockAsync(int rackId, CancellationToken ct = default)
+    {
+        if (Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException(
+                "AcquireRackWriteLockAsync must be executed inside an active database transaction.");
+        }
+
+        var ids = await Database
+            .SqlQuery<int>($"""
+            SELECT [Id] AS [Value]
+            FROM [WarehouseRacks] WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
+            WHERE [Id] = {rackId}
+            """)
+            .ToListAsync(ct);
+
+        return ids.Count > 0;
+    }
 }

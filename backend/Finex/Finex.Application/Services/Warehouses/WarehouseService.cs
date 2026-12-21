@@ -99,6 +99,19 @@ public sealed class WarehouseService(
         int pageSize)
         => $"warehouses:list:v1:t{(int?)warehouseType ?? -1}:s{(int?)status ?? -1}:g{normalizedGov ?? ""}:q{normalizedSearch ?? ""}:p{page}:ps{pageSize}";
 
+    private sealed record BulkGenerateBinsTxOutcome(
+    BulkGenerateBinsResultDto? Response,
+    Error? Error,
+    int AisleId = 0,
+    string WarehouseCode = "",
+    string ZoneCode = "",
+    string AisleCode = "",
+    string RackCode = "",
+    double LockMs = 0,
+    double FetchMs = 0,
+    double SaveMs = 0);
+
+
     private static string WarehouseIdempotencyCacheKey(string actorScope, string key)
         => $"warehouses:idem:{actorScope}:{key}";
 
@@ -1650,11 +1663,11 @@ public sealed class WarehouseService(
     }
 
     public async Task<Result<BulkGenerateBinsResultDto>> BulkGenerateBinsAsync(
-        int rackId,
-        BulkGenerateBinsDto dto,
-        string? idempotencyKey = null,
-        string? actorId = null,
-        CancellationToken ct = default)
+     int rackId,
+     BulkGenerateBinsDto dto,
+     string? idempotencyKey = null,
+     string? actorId = null,
+     CancellationToken ct = default)
     {
         using var activity = FinexTelemetry.ActivitySource.StartActivity(
             "WarehouseService.BulkGenerateBins",
@@ -1712,104 +1725,166 @@ public sealed class WarehouseService(
         }
 
         var totalSw = Stopwatch.StartNew();
+        BulkGenerateBinsTxOutcome txOutcome;
 
-        var fetchSw = Stopwatch.StartNew();
-        var rackInfo = await dbContext.WarehouseRacks
-            .AsNoTracking()
-            .Where(r => r.Id == rackId)
-            .Select(r => new
-            {
-                r.Id,
-                r.WarehouseAisleId,
-                r.MaxLoadWeightGrams,
-                RackCode = r.Code,
-                AisleCode = r.WarehouseAisle.Code,
-                ZoneCode = r.WarehouseAisle.WarehouseZone.Code,
-                WarehouseCode = r.WarehouseAisle.WarehouseZone.Warehouse.Code,
-                ExistingBins = r.Bins.Select(b => new { b.LevelNumber, b.BinNumber, b.MaxWeightGrams }).ToList()
-            })
-            .FirstOrDefaultAsync(ct);
-        fetchSw.Stop();
-
-        if (rackInfo is null)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, "WarehouseRack.NotFound");
-            return Error.NotFound("WarehouseRack.NotFound", $"Warehouse rack with ID '{rackId}' was not found.");
-        }
-
-        activity?.SetTag("aisle.id", rackInfo.WarehouseAisleId);
-
-        long totalCapacityAfterGeneration;
         try
         {
-            var existingAllocatedWeight = rackInfo.ExistingBins.Sum(b => b.MaxWeightGrams);
-            var addedAllocatedWeight = checked((long)totalNewBins * dto.MaxWeightGrams);
-            totalCapacityAfterGeneration = checked(existingAllocatedWeight + addedAllocatedWeight);
-        }
-        catch (OverflowException)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, "StorageBin.WeightOverflow");
-            return Error.Validation(
-                "StorageBin.WeightOverflow",
-                "Calculated bin weight capacity exceeds the maximum supported value.");
-        }
-
-        if (totalCapacityAfterGeneration > rackInfo.MaxLoadWeightGrams)
-        {
-            activity?.SetStatus(ActivityStatusCode.Error, "StorageBin.ExceedsRackLoadLimit");
-            return Error.Validation(
-                "StorageBin.ExceedsRackLoadLimit",
-                $"Total bin weight capacity ({totalCapacityAfterGeneration:N0} g) exceeds rack structural limit ({rackInfo.MaxLoadWeightGrams:N0} g).");
-        }
-
-        var existingCoords = new HashSet<(int LevelNumber, int BinNumber)>(rackInfo.ExistingBins.Count);
-        foreach (var b in rackInfo.ExistingBins)
-            existingCoords.Add((b.LevelNumber, b.BinNumber));
-
-        var newBins = new List<StorageBin>(totalNewBins);
-        for (int level = dto.StartLevel; level <= dto.EndLevel; level++)
-        {
-            for (int binNum = 1; binNum <= dto.BinsPerLevel; binNum++)
+            txOutcome = await dbContext.ExecuteInTransactionAsync(async token =>
             {
-                if (existingCoords.Contains((level, binNum)))
+                var lockSw = Stopwatch.StartNew();
+                var lockAcquired = await dbContext.AcquireRackWriteLockAsync(rackId, token);
+                lockSw.Stop();
+
+                if (!lockAcquired)
                 {
-                    activity?.SetStatus(ActivityStatusCode.Error, "StorageBin.DuplicatePosition");
-                    return Error.Conflict(
-                        "StorageBin.DuplicatePosition",
-                        $"Bin at Level {level}, Position {binNum} already exists on rack '{rackInfo.RackCode}'.");
+                    return new BulkGenerateBinsTxOutcome(
+                        Response: null,
+                        Error: Error.NotFound("WarehouseRack.NotFound", $"Warehouse rack with ID '{rackId}' was not found."),
+                        LockMs: lockSw.Elapsed.TotalMilliseconds);
                 }
 
-                var bin = dto.ToEntity();
-                bin.WarehouseRackId = rackId;
-                bin.LevelNumber = level;
-                bin.BinNumber = binNum;
-                bin.BinCode = $"L{level}-B{binNum:D2}";
-                bin.LocationBarcode = WarehouseMapper.BuildLocationBarcode(
-                    rackInfo.WarehouseCode,
-                    rackInfo.ZoneCode,
-                    rackInfo.AisleCode,
-                    rackInfo.RackCode,
-                    level,
-                    binNum);
-                bin.Status = BinStatus.Available;
+                var fetchSw = Stopwatch.StartNew();
+                var rackInfo = await dbContext.WarehouseRacks
+                    .AsNoTracking()
+                    .Where(r => r.Id == rackId)
+                    .Select(r => new
+                    {
+                        r.Id,
+                        r.WarehouseAisleId,
+                        r.MaxLoadWeightGrams,
+                        RackCode = r.Code,
+                        AisleCode = r.WarehouseAisle.Code,
+                        ZoneCode = r.WarehouseAisle.WarehouseZone.Code,
+                        WarehouseCode = r.WarehouseAisle.WarehouseZone.Warehouse.Code,
+                        ExistingBins = r.Bins.Select(b => new { b.LevelNumber, b.BinNumber, b.MaxWeightGrams }).ToList()
+                    })
+                    .FirstOrDefaultAsync(token);
+                fetchSw.Stop();
 
-                newBins.Add(bin);
-            }
-        }
+                if (rackInfo is null)
+                {
+                    return new BulkGenerateBinsTxOutcome(
+                        Response: null,
+                        Error: Error.NotFound("WarehouseRack.NotFound", $"Warehouse rack with ID '{rackId}' was not found."),
+                        LockMs: lockSw.Elapsed.TotalMilliseconds,
+                        FetchMs: fetchSw.Elapsed.TotalMilliseconds);
+                }
 
-        var saveSw = Stopwatch.StartNew();
-        try
-        {
-            using var dbSpan = FinexTelemetry.ActivitySource.StartActivity(
-                "WarehouseService.BulkGenerateBins.DbSave",
-                ActivityKind.Internal);
+                long totalCapacityAfterGeneration;
+                try
+                {
+                    long existingAllocatedWeight = 0L;
+                    foreach (var b in rackInfo.ExistingBins)
+                        existingAllocatedWeight = checked(existingAllocatedWeight + b.MaxWeightGrams);
 
-            dbContext.StorageBins.AddRange(newBins);
-            await dbContext.SaveChangesAsync(ct);
+                    var addedAllocatedWeight = checked((long)totalNewBins * dto.MaxWeightGrams);
+                    totalCapacityAfterGeneration = checked(existingAllocatedWeight + addedAllocatedWeight);
+                }
+                catch (OverflowException)
+                {
+                    return new BulkGenerateBinsTxOutcome(
+                        Response: null,
+                        Error: Error.Validation(
+                            "StorageBin.WeightOverflow",
+                            "Calculated bin weight capacity exceeds the maximum supported value."),
+                        AisleId: rackInfo.WarehouseAisleId,
+                        WarehouseCode: rackInfo.WarehouseCode,
+                        ZoneCode: rackInfo.ZoneCode,
+                        AisleCode: rackInfo.AisleCode,
+                        RackCode: rackInfo.RackCode,
+                        LockMs: lockSw.Elapsed.TotalMilliseconds,
+                        FetchMs: fetchSw.Elapsed.TotalMilliseconds);
+                }
 
-            saveSw.Stop();
-            dbSpan?.SetTag("db.inserted_rows", newBins.Count);
-            dbSpan?.SetTag("db.elapsed_ms", saveSw.Elapsed.TotalMilliseconds);
+                if (totalCapacityAfterGeneration > rackInfo.MaxLoadWeightGrams)
+                {
+                    return new BulkGenerateBinsTxOutcome(
+                        Response: null,
+                        Error: Error.Validation(
+                            "StorageBin.ExceedsRackLoadLimit",
+                            $"Total bin weight capacity ({totalCapacityAfterGeneration:N0} g) exceeds rack structural limit ({rackInfo.MaxLoadWeightGrams:N0} g)."),
+                        AisleId: rackInfo.WarehouseAisleId,
+                        WarehouseCode: rackInfo.WarehouseCode,
+                        ZoneCode: rackInfo.ZoneCode,
+                        AisleCode: rackInfo.AisleCode,
+                        RackCode: rackInfo.RackCode,
+                        LockMs: lockSw.Elapsed.TotalMilliseconds,
+                        FetchMs: fetchSw.Elapsed.TotalMilliseconds);
+                }
+
+                var existingCoords = new HashSet<(int LevelNumber, int BinNumber)>(rackInfo.ExistingBins.Count);
+                foreach (var b in rackInfo.ExistingBins)
+                    existingCoords.Add((b.LevelNumber, b.BinNumber));
+
+                var newBins = new List<StorageBin>(totalNewBins);
+                for (int level = dto.StartLevel; level <= dto.EndLevel; level++)
+                {
+                    for (int binNum = 1; binNum <= dto.BinsPerLevel; binNum++)
+                    {
+                        if (existingCoords.Contains((level, binNum)))
+                        {
+                            return new BulkGenerateBinsTxOutcome(
+                                Response: null,
+                                Error: Error.Conflict(
+                                    "StorageBin.DuplicatePosition",
+                                    $"Bin at Level {level}, Position {binNum} already exists on rack '{rackInfo.RackCode}'."),
+                                AisleId: rackInfo.WarehouseAisleId,
+                                WarehouseCode: rackInfo.WarehouseCode,
+                                ZoneCode: rackInfo.ZoneCode,
+                                AisleCode: rackInfo.AisleCode,
+                                RackCode: rackInfo.RackCode,
+                                LockMs: lockSw.Elapsed.TotalMilliseconds,
+                                FetchMs: fetchSw.Elapsed.TotalMilliseconds);
+                        }
+
+                        var bin = dto.ToEntity();
+                        bin.WarehouseRackId = rackId;
+                        bin.LevelNumber = level;
+                        bin.BinNumber = binNum;
+                        bin.BinCode = $"L{level}-B{binNum:D2}";
+                        bin.LocationBarcode = WarehouseMapper.BuildLocationBarcode(
+                            rackInfo.WarehouseCode,
+                            rackInfo.ZoneCode,
+                            rackInfo.AisleCode,
+                            rackInfo.RackCode,
+                            level,
+                            binNum);
+                        bin.Status = BinStatus.Available;
+
+                        newBins.Add(bin);
+                    }
+                }
+
+                var saveSw = Stopwatch.StartNew();
+                using var dbSpan = FinexTelemetry.ActivitySource.StartActivity(
+                    "WarehouseService.BulkGenerateBins.DbSave",
+                    ActivityKind.Internal);
+
+                dbContext.StorageBins.AddRange(newBins);
+                await dbContext.SaveChangesAsync(token);
+
+                saveSw.Stop();
+                dbSpan?.SetTag("db.inserted_rows", newBins.Count);
+                dbSpan?.SetTag("db.elapsed_ms", saveSw.Elapsed.TotalMilliseconds);
+
+                var summaries = new List<StorageBinSummaryDto>(newBins.Count);
+                foreach (var bin in newBins)
+                    summaries.Add(bin.ToSummaryDto());
+
+                var result = new BulkGenerateBinsResultDto(rackId, summaries.Count, summaries);
+
+                return new BulkGenerateBinsTxOutcome(
+                    Response: result,
+                    Error: null,
+                    AisleId: rackInfo.WarehouseAisleId,
+                    WarehouseCode: rackInfo.WarehouseCode,
+                    ZoneCode: rackInfo.ZoneCode,
+                    AisleCode: rackInfo.AisleCode,
+                    RackCode: rackInfo.RackCode,
+                    LockMs: lockSw.Elapsed.TotalMilliseconds,
+                    FetchMs: fetchSw.Elapsed.TotalMilliseconds,
+                    SaveMs: saveSw.Elapsed.TotalMilliseconds);
+            }, ct);
         }
         catch (DbUpdateException ex) when (dbExceptionClassifier.IsUniqueConstraintViolation(ex, out _))
         {
@@ -1835,15 +1910,34 @@ public sealed class WarehouseService(
             return Error.NotFound("WarehouseRack.NotFound", $"Warehouse rack with ID '{rackId}' was not found.");
         }
 
+        activity?.SetTag("db.lock_wait_ms", txOutcome.LockMs);
+        if (txOutcome.AisleId > 0)
+            activity?.SetTag("aisle.id", txOutcome.AisleId);
+
+        if (txOutcome.Error is { } txError)
+        {
+            if (txError.Code == "StorageBin.DuplicatePosition" &&
+                scopedIdemCacheKey is not null &&
+                requestFingerprint is not null)
+            {
+                var racedIdem = await fusionCache.TryGetAsync<IdempotentBulkGenerateBinsEntry>(scopedIdemCacheKey, token: ct);
+                if (racedIdem.HasValue &&
+                    string.Equals(racedIdem.Value.PayloadHash, requestFingerprint, StringComparison.Ordinal))
+                {
+                    activity?.SetTag("idempotency.replayed", true);
+                    return racedIdem.Value.Response;
+                }
+            }
+
+            activity?.SetStatus(ActivityStatusCode.Error, txError.Code);
+            return txError;
+        }
+
+        var resultDto = txOutcome.Response!;
+
         await fusionCache.RemoveAsync(BinsByRackCacheKey(rackId), token: ct);
-        await fusionCache.RemoveAsync(RacksByAisleCacheKey(rackInfo.WarehouseAisleId), token: ct);
+        await fusionCache.RemoveAsync(RacksByAisleCacheKey(txOutcome.AisleId), token: ct);
         await InvalidateWarehouseListCacheAsync(ct);
-
-        var summaries = new List<StorageBinSummaryDto>(newBins.Count);
-        foreach (var bin in newBins)
-            summaries.Add(bin.ToSummaryDto());
-
-        var resultDto = new BulkGenerateBinsResultDto(rackId, summaries.Count, summaries);
 
         if (scopedIdemCacheKey is not null && requestFingerprint is not null)
         {
@@ -1855,21 +1949,21 @@ public sealed class WarehouseService(
         }
 
         totalSw.Stop();
-        activity?.SetTag("bins.generated_count", summaries.Count);
-        activity?.SetTag("db.fetch_ms", fetchSw.Elapsed.TotalMilliseconds);
-        activity?.SetTag("db.save_ms", saveSw.Elapsed.TotalMilliseconds);
+        activity?.SetTag("bins.generated_count", resultDto.GeneratedCount);
+        activity?.SetTag("db.fetch_ms", txOutcome.FetchMs);
+        activity?.SetTag("db.save_ms", txOutcome.SaveMs);
         activity?.SetTag("elapsed_ms", totalSw.Elapsed.TotalMilliseconds);
 
         if (totalSw.Elapsed.TotalMilliseconds > SlowWriteThresholdMs)
         {
             logger.LogWarning(
-                "Slow bulk bin generation ({ElapsedMs:F2} ms, Fetch={FetchMs:F2} ms, Save={SaveMs:F2} ms) for RackId={RackId}, Count={Count}.",
-                totalSw.Elapsed.TotalMilliseconds, fetchSw.Elapsed.TotalMilliseconds, saveSw.Elapsed.TotalMilliseconds, rackId, summaries.Count);
+                "Slow bulk bin generation ({ElapsedMs:F2} ms, Lock={LockMs:F2} ms, Fetch={FetchMs:F2} ms, Save={SaveMs:F2} ms) for RackId={RackId}, Count={Count}.",
+                totalSw.Elapsed.TotalMilliseconds, txOutcome.LockMs, txOutcome.FetchMs, txOutcome.SaveMs, rackId, resultDto.GeneratedCount);
         }
 
         logger.LogInformation(
             "Generated {Count} storage bins on rack {RackId} ({WarehouseCode}-{ZoneCode}-{AisleCode}-{RackCode}).",
-            summaries.Count, rackId, rackInfo.WarehouseCode, rackInfo.ZoneCode, rackInfo.AisleCode, rackInfo.RackCode);
+            resultDto.GeneratedCount, rackId, txOutcome.WarehouseCode, txOutcome.ZoneCode, txOutcome.AisleCode, txOutcome.RackCode);
 
         return resultDto;
     }
